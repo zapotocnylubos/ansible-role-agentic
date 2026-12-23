@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the Remote Control servers of {{ agentic_user }} up
+
+[Timer]
+OnStartupSec=15s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,128 @@
+---
+- name: Close its home
+  ansible.builtin.file:
+    path: "{{ _agentic_account.home }}"
+    mode: "0750"
+
+- name: Keep its services running without a login
+  ansible.builtin.command: "loginctl enable-linger {{ agentic_user }}"
+  args:
+    creates: "/var/lib/systemd/linger/{{ agentic_user }}"
+
+- name: Wait for its service manager
+  ansible.builtin.wait_for:
+    path: "/run/user/{{ _agentic_account.uid }}/systemd/private"
+    timeout: 30
+
+# Everything in its home is written as the user itself, so a link it made there leads nowhere it could not write.
+- name: Write its own files, as it
+  become: true
+  become_user: "{{ agentic_user }}"
+  block:
+    - name: Create its directories
+      ansible.builtin.file:
+        path: "{{ _agentic_account.home }}/{{ item }}"
+        state: directory
+        mode: "0700"
+      loop: "{{ _agentic_home_dirs }}"
+
+    - name: Let the owner's keys log in as it
+      ansible.builtin.copy:
+        dest: "{{ _agentic_account.home }}/.ssh/authorized_keys"
+        mode: "0600"
+        content: |
+          {% for key in agentic_authorized_keys %}
+          {{ key | trim }}
+          {% endfor %}
+
+    - name: Give its git the key from the settings
+      ansible.builtin.copy:
+        content: "{{ agentic_git_key | trim }}\n"
+        dest: "{{ _agentic_account.home }}/.ssh/agentic_git"
+        mode: "0600"
+      no_log: true
+      when: agentic_git_key | length > 0
+
+    - name: Take away a key the settings no longer give
+      ansible.builtin.file:
+        path: "{{ _agentic_account.home }}/.ssh/agentic_git"
+        state: absent
+      when: agentic_git_key | length == 0
+
+    # Without a key in the settings, the user makes its own once, for the owner to add to each repo as a deploy
+    # key; `agentic key` prints it. Rebuilding the machine makes a new one.
+    - name: Make its own key, when the settings give none
+      ansible.builtin.command: >-
+        ssh-keygen -q -t ed25519 -N '' -C '{{ agentic_user }}@{{ agentic_name }}' -f {{ _agentic_account.home }}/.ssh/id_ed25519
+      args:
+        creates: "{{ _agentic_account.home }}/.ssh/id_ed25519"
+      when: agentic_git_key | length == 0
+
+    - name: Set who its commits are by
+      ansible.builtin.template:
+        src: gitconfig.j2
+        dest: "{{ _agentic_account.home }}/.config/git/config"
+        mode: "0644"
+
+    - name: Give it its environment and secrets
+      ansible.builtin.copy:
+        content: |
+          {% for name, value in agentic_env | combine(agentic_secrets) | dictsort %}
+          {{ name }}={{ value | string | quote }}
+          {% endfor %}
+        dest: "{{ _agentic_account.home }}/.agentic/secrets.env"
+        mode: "0600"
+      no_log: true
+
+    - name: Configure tmux, once
+      ansible.builtin.copy:
+        dest: "{{ _agentic_account.home }}/.tmux.conf"
+        mode: "0644"
+        force: false
+        content: |
+          set -g allow-rename off
+          set -g automatic-rename off
+          set -g history-limit 50000
+          set -g mouse on
+          set -g status-left "[{{ agentic_name }}] "
+          set -g status-left-length 40
+
+    - name: Install its units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ _agentic_account.home }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop:
+        - agentic-tmux.service
+        - agentic-ensure.service
+        - agentic-ensure.timer
+
+    # tmux is only ever started here: restarting it would end every session in it.
+    - name: Start tmux and the supervisor
+      ansible.builtin.systemd_service:
+        scope: user
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ _agentic_account.uid }}"
+      loop:
+        - agentic-tmux.service
+        - agentic-ensure.timer
+
+- name: Read the public half of the key its git uses
+  ansible.builtin.command: "ssh-keygen -y -f {{ _agentic_account.home }}/.ssh/{{ 'agentic_git' if agentic_git_key | length > 0 else 'id_ed25519' }}"
+  become: true
+  become_user: "{{ agentic_user }}"
+  register: _agentic_public_key
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Say what to add to each repo as a deploy key
+  ansible.builtin.debug:
+    msg: >-
+      {{ agentic_name }}: add this as a deploy key to {{ _agentic_repos | map(attribute='name') | join(', ') }}:
+      {{ _agentic_public_key.stdout | default('') }}
+  when: _agentic_repos | length > 0

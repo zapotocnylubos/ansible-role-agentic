@@ -1,0 +1,50 @@
+---
+# The machine's name in the Claude app's Remote Control list and in the status line: <name>/<repo>.
+agentic_name: "{{ inventory_hostname_short }}"
+# The Linux user Claude Code works as. Where sshd lets only some users in, it must be one of them.
+agentic_user: agent
+# Public SSH keys that may log in as that user.
+agentic_authorized_keys: []
+
+# The repos it works on, each cloned to ~/work/<name>: {name, url, branch, check, push}. check is the command that
+# says the work is good. push is who pushes, each time at a milestone (a finished batch of work, its check passing,
+# all committed):
+#   branch  sessions push the branch they work on, never `branch`; a person merges (the default)
+#   direct  sessions push to `branch` itself, rebased, never forced
+#   none    sessions never push; a person does
+agentic_repos: []
+
+# The mode sessions start in: auto (a classifier blocks what is risky), default, acceptEdits, plan or dontAsk. In
+# every mode nobody is asked: what would wait on a person is refused, and the session goes on.
+agentic_permission_mode: auto
+# A `claude remote-control` server per repo, so the Claude app can start sessions there.
+agentic_remote_control: true
+
+# What the user is given beyond itself. sudo is root on the machine; docker needs Docker installed, and is root too;
+# kvm installs QEMU and opens /dev/kvm.
+agentic_sudo: false
+agentic_docker: false
+agentic_kvm: false
+
+# Debian packages the repos need that only root can install, such as a browser's libraries. Toolchains are not
+# listed here: each repo's own version files name them, and mise installs them into the user's home.
+agentic_apt: []
+# Environment of its sessions and shells, NAME: value; secrets apart, from a vault.
+agentic_env: {}
+agentic_secrets: {}
+
+# Who its commits are by, and a private SSH key for git, from a vault. Without a key the user makes its own once, to
+# be added to each repo as a deploy key: the run prints it, and so does `agentic key`.
+agentic_git_name: "{{ agentic_name }} (agentic)"
+agentic_git_email: "{{ agentic_user }}@{{ agentic_name }}.invalid"
+agentic_git_key: ""
+
+# An exact claude-code version, such as 2.1.340. Empty follows Anthropic's stable channel, which each run and
+# unattended upgrades keep current.
+agentic_claude_version: ""
+
+# A reboot at night once an update needs one and nothing works; after agentic_reboot_defer nights of waiting it
+# reboots even so.
+agentic_reboot_auto: true
+agentic_reboot_at: "03:30"
+agentic_reboot_defer: 7

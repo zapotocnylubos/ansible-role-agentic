@@ -1,0 +1,49 @@
+---
+all:
+  vars:
+    container_cli: "{{ lookup('ansible.builtin.env', 'CONTAINER_CLI') | default('docker', true) }}"
+    helper_connection: "{{ lookup('ansible.builtin.env', 'HELPER_CONNECTION') | default('community.docker.docker', true) }}"
+    molecule_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    molecule_network: agentic-test
+    molecule_subnet: 10.89.107.0/24
+    operator_ip: 10.89.107.10
+    molecule_image: debian:13
+  children:
+    hosts_under_test:
+      vars:
+        ansible_user: alice
+        ansible_ssh_private_key_file: "{{ molecule_dir }}/id_alice"
+        ansible_ssh_common_args: >-
+          -o ProxyCommand="{{ container_cli }} exec -i agentic-test-operator nc %h %p"
+          -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no
+        agentic_authorized_keys:
+          - "{{ lookup('ansible.builtin.file', molecule_dir ~ '/id_owner.pub') }}"
+        agentic_repos:
+          - name: app
+            url: "git@{{ operator_ip }}:app.git"
+            check: test -f README
+            push: direct
+          - name: web
+            url: "git@{{ operator_ip }}:web.git"
+            push: none
+        agentic_git_key: "{{ lookup('ansible.builtin.file', molecule_dir ~ '/id_agent') }}"
+        agentic_env:
+          GATE_SLOTS: "3"
+        agentic_secrets:
+          TEST_TOKEN: s3cr3t-from-a-vault
+        agentic_apt:
+          - tree
+        agentic_kvm: true
+      hosts:
+        devbox:
+          ansible_host: 10.89.107.13
+          container_name: agentic-test-devbox
+    helpers:
+      vars:
+        ansible_connection: "{{ helper_connection }}"
+        ansible_host: "{{ container_name }}"
+        ansible_user: root
+      hosts:
+        operator:
+          container_name: agentic-test-operator
+          container_ip: 10.89.107.10

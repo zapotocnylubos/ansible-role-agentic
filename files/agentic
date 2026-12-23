@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""The work of this machine's user: tmux, a Claude Code Remote Control server per repo, and their checkouts.
+
+  agentic ensure         bring up tmux and the Remote Control servers (anew, once idle, when their settings or claude
+                         changed), keep their checkouts current and set up, give back space nothing needs
+  agentic setup [PATH]   install the toolchain the repo's files name, through mise, and run its bin/setup
+  agentic tidy           remove Remote Control's worktrees untouched for a week with nothing unpushed
+  agentic busy           exits 0, saying what, while a session or a virtual machine works; 3 when nothing does
+  agentic doctor         whether what this machine gives (KVM, Docker, sudo) works from here
+  agentic key            the public SSH key git uses here, to add to each repo as a deploy key
+"""
+
+import argparse
+import contextlib
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import agenticlib  # noqa: E402
+
+TMUX = "main"
+HOME = os.path.expanduser("~")
+WORK = os.path.join(HOME, "work")
+KEEP_WORKTREES = 7 * 86400
+FETCH_EVERY = 300
+IDLE = 3
+
+
+class Refused(Exception):
+    """A git command that failed; the message says why."""
+
+
+def tmux(*arguments, check=True):
+    return subprocess.run(("tmux",) + arguments, capture_output=True, text=True, check=check)
+
+
+def windows():
+    listed = tmux("list-windows", "-t", TMUX, "-F", "#{window_name}", check=False)
+    return listed.stdout.split() if listed.returncode == 0 else []
+
+
+def tmux_up():
+    if tmux("has-session", "-t", TMUX, check=False).returncode != 0:
+        tmux("new-session", "-d", "-s", TMUX, "-n", "shell", "-c", HOME)
+
+
+def git(*arguments, cwd=None):
+    done = subprocess.run(("git",) + arguments, cwd=cwd, capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Refused("git %s: %s" % (arguments[0], (done.stderr or done.stdout).strip()))
+    return done.stdout.strip()
+
+
+inside = agenticlib.inside
+
+
+def worked_in(checkout, busy):
+    """Whether a session works in the checkout itself, not in a worktree of its own under it."""
+    worktrees = os.path.join(checkout, ".claude", "worktrees")
+    return any(thing.get("cwd") and inside(thing["cwd"], checkout) and not inside(thing["cwd"], worktrees) for thing in busy)
+
+
+def answer_first_questions(paths):
+    """Answers, in ~/.claude.json, the questions a Remote Control server would otherwise wait on in its window:
+    whether to turn Remote Control on, and whether to trust each folder it serves. Observed in Claude Code 2.1.331."""
+    config = os.path.join(HOME, ".claude.json")
+    state = agenticlib.read_json(config, None if os.path.exists(config) else {})
+    if not isinstance(state, dict):
+        return
+    projects = state.setdefault("projects", {})
+    before = json.dumps(state, sort_keys=True)
+    state["remoteDialogSeen"] = True
+    for path in paths:
+        projects.setdefault(path, {})["hasTrustDialogAccepted"] = True
+    if json.dumps(state, sort_keys=True) != before:
+        agenticlib.write_json(config, state)
+        os.chmod(config, 0o600)
+
+
+def keep_current(repo, path):
+    """Brings the checkout a Remote Control server serves up to its remote branch, every few minutes, when it is on
+    that branch with nothing changed; sessions' worktrees are cut from it. A repo nobody may push from here gets a
+    push URL that refuses."""
+    subprocess.run(["git", "config", "remote.origin.url", repo["url"]], cwd=path, capture_output=True)
+    if repo.get("push") == "none":
+        subprocess.run(["git", "config", "remote.origin.pushurl", "no-push:the-owner-pushes-this-repo"], cwd=path, capture_output=True)
+    else:
+        subprocess.run(["git", "config", "--unset", "remote.origin.pushurl"], cwd=path, capture_output=True)
+    fetched = os.path.join(path, ".git", "FETCH_HEAD")
+    if os.path.exists(fetched) and time.time() - os.path.getmtime(fetched) < FETCH_EVERY:
+        return
+    if subprocess.run(["git", "fetch", "--quiet", "origin"], cwd=path, capture_output=True).returncode != 0:
+        return
+    on = subprocess.run(["git", "branch", "--show-current"], cwd=path, capture_output=True, text=True).stdout.strip()
+    changed = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=path, capture_output=True, text=True).stdout.strip()
+    if on == repo["branch"] and not changed:
+        subprocess.run(["git", "merge", "--quiet", "--ff-only", "origin/" + repo["branch"]], cwd=path, capture_output=True)
+
+
+def file_hash(path):
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return ""
+
+
+def server_version(server):
+    """What a running server was started from: its command, the claude it ran, the managed settings and CLAUDE.md, and
+    the user's environment, so a change of any is seen."""
+    claude = shutil.which("claude") or ""
+    real = os.path.realpath(claude) if claude else ""
+    stamp = int(os.path.getmtime(real)) if real and os.path.exists(real) else 0
+    environment = file_hash(os.path.join(agenticlib.ROOT, "secrets.env"))
+    settings = "".join(file_hash(path) for path in sorted(glob.glob("/etc/claude-code/managed-settings.d/*.json")) + ["/etc/claude-code/CLAUDE.md"])
+    return hashlib.sha256(("%s\n%s\n%d\n%s\n%s" % (server, real, stamp, environment, settings)).encode()).hexdigest()[:16]
+
+
+def window_option(window, name):
+    shown = tmux("show-options", "-w", "-v", "-t", "%s:=%s" % (TMUX, window), name, check=False)
+    return shown.stdout.strip() if shown.returncode == 0 else ""
+
+
+def remote_control(who):
+    """A `claude remote-control` server per repo, in a checkout of its own, so the Claude app can start sessions there.
+    A server started from other settings or another claude is started anew once none of its sessions works; one for a
+    repo no longer listed is stopped. Checkouts are set up after the servers start, so a slow setup holds none back."""
+    busy = agenticlib.working()
+    places = []
+    for repo in (who.get("repos") or []) if who.get("remote_control") else []:
+        path = os.path.join(WORK, repo["name"])
+        if not os.path.isdir(os.path.join(path, ".git")):
+            os.makedirs(WORK, exist_ok=True)
+            done = subprocess.run(["git", "clone", "--quiet", "--branch", repo["branch"], repo["url"], path], capture_output=True, text=True)
+            if done.returncode != 0:
+                print("agentic: cannot clone %s: %s" % (repo["name"], done.stderr.strip()), file=sys.stderr)
+                continue
+        places.append(("rc-" + repo["name"], path, "%s/%s" % (who.get("name"), repo["name"]), repo))
+    alive = windows()
+    wanted = {window for window, _, _, _ in places}
+    for window in alive:
+        if window.startswith("rc-") and window not in wanted:
+            path = window_option(window, "@agentic_path")
+            if not any(thing.get("cwd") and path and inside(thing["cwd"], path) for thing in busy):
+                tmux("kill-window", "-t", "%s:=%s" % (TMUX, window), check=False)
+    mode = who.get("permission_mode") or "default"
+    starting = []
+    for window, path, label, _ in places:
+        resume = shlex.join(["claude", "remote-control", "--name", label, "--continue", "--permission-mode", mode])
+        fresh = shlex.join(["claude", "remote-control", "--name", label, "--spawn", "worktree", "--permission-mode", mode])
+        # A server started anew opens a session beside the ones it brings back, so it reattaches to its last one, and
+        # opens a new one only when --continue fails at once: none in the last four hours.
+        server = "s=$SECONDS; %s || { [ $((SECONDS - s)) -lt 30 ] && %s; }" % (resume, fresh)
+        version = server_version(server)
+        if window in alive:
+            if window_option(window, "@agentic") == version:
+                continue
+            if any(thing.get("cwd") and inside(thing["cwd"], path) for thing in busy):
+                continue
+            tmux("kill-window", "-t", "%s:=%s" % (TMUX, window), check=False)
+            # A server stopped just now still holds its folder for a moment.
+            time.sleep(5)
+        starting.append((window, path, server, version))
+    if starting:
+        answer_first_questions([path for _, path, _, _ in starting])
+    for window, path, server, version in starting:
+        loop = "while :; do %s; echo; echo 'Remote Control stopped; it starts again in a minute.'; sleep 60; done" % server
+        tmux("new-window", "-d", "-t", TMUX + ":", "-n", window, "-c", path, shlex.join(["bash", "-lc", loop]))
+        tmux("set-option", "-w", "-t", "%s:=%s" % (TMUX, window), "@agentic", version, check=False)
+        tmux("set-option", "-w", "-t", "%s:=%s" % (TMUX, window), "@agentic_path", path, check=False)
+    # A session working in the checkout itself is left alone: nothing moves or installs under it.
+    for _, path, _, repo in places:
+        if not worked_in(path, busy):
+            keep_current(repo, path)
+            if agenticlib.setup_status(repo["name"]).get("head") != agenticlib.head_of(path):
+                agenticlib.setup(path, repo["name"])
+
+
+def due(name, every):
+    """Whether a chore last done at the mark NAME is due again, marking it done now if so."""
+    mark = os.path.join(agenticlib.ROOT, "." + name)
+    if os.path.exists(mark) and time.time() - os.path.getmtime(mark) < every:
+        return False
+    with open(mark, "w"):
+        pass
+    return True
+
+
+def reclaim(who, force=False):
+    """Gives back space nothing needs, each hour: Remote Control's worktrees untouched for a week, with nothing changed,
+    unpushed or working in them, and the records of sessions not seen for a week."""
+    if not due("reclaimed", 3600) and not force:
+        return
+    now = time.time()
+    for path in glob.glob(os.path.join(agenticlib.SESSIONS, "*.json")):
+        with contextlib.suppress(OSError):
+            if now - os.path.getmtime(path) > KEEP_WORKTREES:
+                os.remove(path)
+    busy = [thing["cwd"] for thing in agenticlib.working() if thing.get("cwd")]
+    for repo in who.get("repos") or []:
+        for path in glob.glob(os.path.join(WORK, repo["name"], ".claude", "worktrees", "*")):
+            if not os.path.isdir(path) or any(inside(cwd, path) for cwd in busy):
+                continue
+            try:
+                touched = max(os.path.getmtime(path), int(git("log", "-1", "--format=%ct", cwd=path) or 0))
+                if now - touched < KEEP_WORKTREES or git("status", "--porcelain", cwd=path):
+                    continue
+                if int(git("rev-list", "--count", "HEAD", "--not", "--remotes", cwd=path)):
+                    continue
+                git("worktree", "remove", path, cwd=os.path.join(WORK, repo["name"]))
+            except (Refused, ValueError):
+                continue
+
+
+def command_ensure(who, _):
+    tmux_up()
+    remote_control(who)
+    reclaim(who)
+
+
+def command_tidy(who, _):
+    reclaim(who, force=True)
+
+
+def command_busy(_, __):
+    """Exits 0, saying what, while anything works: any session working (Remote Control's or one started by hand), or
+    a virtual machine; IDLE when nothing does. Any other exit means its state could not be read."""
+    found = agenticlib.working()
+    for thing in found:
+        print(thing["what"])
+    return 0 if found else IDLE
+
+
+def command_doctor(who, _):
+    """Checks that what the settings give works, as this process sees it; fails if something does not.
+    Run it from a session's Bash to see what that session's commands can reach."""
+    said, missing = agenticlib.where(who)
+    print(said)
+    if missing:
+        print("agentic doctor: given but not working: %s" % ", ".join(missing), file=sys.stderr)
+        return 1
+    return 0
+
+
+def command_key(_, __):
+    for name in ("agentic_git", "id_ed25519"):
+        path = os.path.join(HOME, ".ssh", name)
+        if os.path.exists(path):
+            done = subprocess.run(["ssh-keygen", "-y", "-f", path], capture_output=True, text=True)
+            if done.returncode == 0:
+                print(done.stdout.strip())
+                return 0
+    print("agentic key: no key in ~/.ssh", file=sys.stderr)
+    return 1
+
+
+def command_setup(_, arguments):
+    """Prepares the checkout around a directory as its repo says, and prints what that said."""
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=arguments.path, capture_output=True, text=True)
+    if top.returncode != 0:
+        sys.exit("agentic setup: %s is not in a git checkout" % arguments.path)
+    path = top.stdout.strip()
+    name = "here/" + hashlib.sha256(path.encode()).hexdigest()[:12]
+    ok = agenticlib.setup(path, name)
+    with open(os.path.join(agenticlib.SETUPS, name + ".log")) as log:
+        sys.stdout.write(log.read())
+    return 0 if ok else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="agentic", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("ensure").set_defaults(function=command_ensure)
+    setting_up = commands.add_parser("setup", help="install the repo's toolchain and run its bin/setup, in the checkout around PATH")
+    setting_up.add_argument("path", nargs="?", default=".")
+    setting_up.set_defaults(function=command_setup)
+    commands.add_parser("tidy", help="remove Remote Control's worktrees untouched for a week").set_defaults(function=command_tidy)
+    commands.add_parser("busy").set_defaults(function=command_busy)
+    commands.add_parser("doctor").set_defaults(function=command_doctor)
+    commands.add_parser("key").set_defaults(function=command_key)
+    arguments = parser.parse_args()
+    who = agenticlib.config()
+    if who is None:
+        sys.exit("agentic: this machine has no settings (%s)" % agenticlib.CONFIG)
+    # One run at a time: two would both start a missing server, and both write ~/.claude.json.
+    if arguments.command in ("ensure", "tidy"):
+        os.makedirs(agenticlib.ROOT, exist_ok=True)
+        lock = open(os.path.join(agenticlib.ROOT, ".lock"), "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    sys.exit(arguments.function(who, arguments) or 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,325 @@
+---
+# The machine as its person meets it: SSH in as the user that works and find tmux; the Remote Control servers and
+# their checkouts, cloned from the forge with the git key; what a session is told and may not do; the reboot that
+# waits for work. Then the refusals that prevent damage: settings it cannot work with, root writing through a link
+# the user made, sudo staying after it is taken away. The container has no Claude login, so no server connects.
+
+- name: Log in as the person does
+  hosts: operator
+  gather_facts: false
+  tasks:
+    - name: SSH in as the user that works, with the person's key, and find tmux
+      ansible.builtin.command: >-
+        ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /root/.ssh/id_owner
+        agent@{{ hostvars['devbox'].ansible_host }} tmux has-session -t main
+      changed_when: false
+
+- name: Verify the machine
+  hosts: hosts_under_test
+  become: true
+  # The role, applied again below, reads them.
+  gather_facts: true
+  vars:
+    as_agent: sudo -u agent XDG_RUNTIME_DIR=/run/user/{{ verify_uid.stdout }}
+    role: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"
+  tasks:
+    - name: Read the user's uid
+      ansible.builtin.command: id -u agent
+      register: verify_uid
+      changed_when: false
+
+    - name: Run Claude Code
+      ansible.builtin.command: claude --version
+      changed_when: false
+
+    - name: Read the managed settings
+      ansible.builtin.slurp:
+        src: /etc/claude-code/managed-settings.d/50-agentic.json
+      register: verify_managed
+
+    - name: Read the process's settings
+      ansible.builtin.slurp:
+        src: /etc/claude-code/managed-settings.d/40-process.json
+      register: verify_process
+
+    - name: Every session starts in the machine's mode, nothing waits on a person, and nothing bypasses permissions
+      vars:
+        managed: "{{ verify_managed.content | b64decode | from_json }}"
+        process: "{{ verify_process.content | b64decode | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - managed.permissions.defaultMode == 'auto'
+          - managed.permissions.denyInsteadOfPrompting
+          - managed.permissions.disableBypassPermissionsMode == 'disable'
+          - managed.allowManagedMcpServersOnly and managed.allowedMcpServers == []
+          - managed.remoteControlAtStartup == false
+          - "'Bash(git push --force *)' in process.permissions.deny"
+        quiet: true
+
+    - name: Bring up the servers and their checkouts, as the timer does each minute
+      ansible.builtin.command: "{{ as_agent }} agentic ensure"
+      changed_when: true
+
+    - name: List tmux's windows
+      ansible.builtin.command: "{{ as_agent }} tmux list-windows -t main -F '#{window_name}'"
+      register: verify_windows
+      changed_when: false
+
+    - name: Read each checkout's setup
+      ansible.builtin.command: "{{ as_agent }} jq -c . /home/agent/.agentic/setup/{{ item }}.json"
+      loop:
+        - app
+        - web
+      register: verify_setup
+      changed_when: false
+
+    - name: Read what Remote Control would ask first
+      ansible.builtin.command: "{{ as_agent }} jq -c . /home/agent/.claude.json"
+      register: verify_claude_json
+      changed_when: false
+
+    - name: A server per repo, each in a checkout cloned with the git key and set up by its bin/setup
+      vars:
+        app: "{{ verify_setup.results[0].stdout | from_json }}"
+        web: "{{ verify_setup.results[1].stdout | from_json }}"
+        claude: "{{ verify_claude_json.stdout | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - "'rc-app' in verify_windows.stdout_lines"
+          - "'rc-web' in verify_windows.stdout_lines"
+          - app.ok and app.head | length == 40
+          - not web.ok
+          - claude.remoteDialogSeen
+          - claude.projects['/home/agent/work/app'].hasTrustDialogAccepted
+        quiet: true
+
+    - name: Read how the app's server starts
+      ansible.builtin.command: "{{ as_agent }} tmux display-message -p -t main:=rc-app '#{pane_start_command}'"
+      register: verify_server
+      changed_when: false
+
+    - name: The server is listed as <name>/<repo>, in the machine's mode, and reattaches to its last session
+      ansible.builtin.assert:
+        that:
+          - "'--name devbox/app' in verify_server.stdout"
+          - "'--continue' in verify_server.stdout"
+          - "'--permission-mode auto' in verify_server.stdout"
+        quiet: true
+
+    - name: Try to push from a repo nobody may push from here
+      ansible.builtin.command: "{{ as_agent }} git -C /home/agent/work/web push origin main"
+      register: verify_push
+      changed_when: false
+      failed_when: verify_push.rc == 0
+
+    - name: Read a login shell's environment
+      ansible.builtin.command: sudo -u agent -i printenv TEST_TOKEN GATE_SLOTS
+      register: verify_env
+      changed_when: false
+
+    - name: Read who may read the secrets
+      ansible.builtin.stat:
+        path: /home/agent/.agentic/secrets.env
+      register: verify_secrets
+
+    - name: Read what every user may read about the machine
+      ansible.builtin.slurp:
+        src: /etc/agentic/agentic.json
+      register: verify_identity
+
+    - name: A login shell has the secrets, which are the user's alone and nowhere else
+      ansible.builtin.assert:
+        that:
+          - verify_env.stdout_lines == ['s3cr3t-from-a-vault', '3']
+          - verify_secrets.stat.pw_name == 'agent' and verify_secrets.stat.mode == '0600'
+          - "'s3cr3t' not in verify_identity.content | b64decode"
+        quiet: true
+
+    - name: Start a session, as Claude Code's hook sees it
+      ansible.builtin.command:
+        cmd: "{{ as_agent }} /usr/local/lib/agentic/agentic-hook"
+        stdin: '{"hook_event_name":"SessionStart","session_id":"verify","cwd":"/home/agent"}'
+      register: verify_start
+      changed_when: false
+
+    - name: A session is told where it runs, what works there, that nobody answers, and each repo's push rule
+      vars:
+        told: "{{ (verify_start.stdout | from_json).hookSpecificOutput.additionalContext }}"
+      ansible.builtin.assert:
+        that:
+          - "'You run on devbox' in told"
+          - "'not a cloud session' in told"
+          - "'Nobody answers' in told"
+          - "'Repo app (~/work/app): you push to main yourself' in told"
+          - "'Repo web (~/work/web): never push' in told"
+          - "'The last setup of web failed' in told"
+        quiet: true
+
+    # The timer brings a stopped server back within its minute.
+    - name: Stop the app's server
+      ansible.builtin.command: "{{ as_agent }} tmux kill-window -t main:=rc-app"
+      changed_when: true
+
+    - name: Wait for the timer to start it again
+      ansible.builtin.command: "{{ as_agent }} tmux list-windows -t main -F '#{window_name}'"
+      register: verify_back
+      until: "'rc-app' in verify_back.stdout_lines"
+      retries: 20
+      delay: 6
+      changed_when: false
+
+    - name: Ask whether anything works
+      ansible.builtin.command: "{{ as_agent }} agentic busy"
+      register: verify_idle
+      changed_when: false
+      failed_when: verify_idle.rc != 3
+
+    - name: Have an update ask for a reboot
+      ansible.builtin.file:
+        path: /run/reboot-required
+        state: touch
+        mode: "0644"
+
+    - name: Ask the reboot what it would do with nothing working
+      ansible.builtin.command: /usr/local/sbin/agentic-reboot --dry-run
+      register: verify_reboot_idle
+      changed_when: false
+
+    # A session working below the checkout it started in, its claude running there, as a Remote Control session's is.
+    - name: Run a claude in the app's checkout
+      ansible.builtin.shell: "cd /home/agent/work/app && {{ as_agent }} bash -c 'exec -a claude sleep 300' >/dev/null 2>&1 &"
+      changed_when: true
+
+    - name: Give the session a transcript
+      ansible.builtin.command: "{{ as_agent }} touch /home/agent/.agentic/transcript.jsonl"
+      changed_when: true
+
+    - name: Have the session take a prompt, in a folder below the checkout
+      ansible.builtin.command:
+        cmd: "{{ as_agent }} /usr/local/lib/agentic/agentic-hook"
+        stdin: >-
+          {"hook_event_name":"UserPromptSubmit","session_id":"working","cwd":"/home/agent/work/app/bin",
+          "transcript_path":"/home/agent/.agentic/transcript.jsonl"}
+      changed_when: true
+
+    - name: Ask the reboot what it would do while the session works
+      ansible.builtin.command: /usr/local/sbin/agentic-reboot --dry-run
+      register: verify_reboot_session
+      changed_when: false
+
+    - name: End the session
+      ansible.builtin.command:
+        cmd: "{{ as_agent }} /usr/local/lib/agentic/agentic-hook"
+        stdin: '{"hook_event_name":"Stop","session_id":"working","cwd":"/home/agent/work/app/bin"}'
+      changed_when: true
+
+    - name: Stop its claude
+      ansible.builtin.command: pkill -u agent -f '^claude 300$'
+      changed_when: true
+      failed_when: false
+
+    - name: Run a virtual machine as the user
+      ansible.builtin.shell: "{{ as_agent }} bash -c 'exec -a qemu-system-x86_64 sleep 300' >/dev/null 2>&1 &"
+      changed_when: true
+
+    - name: Ask the reboot what it would do while it runs
+      ansible.builtin.command: /usr/local/sbin/agentic-reboot --dry-run
+      register: verify_reboot_busy
+      changed_when: false
+
+    - name: Stop the virtual machine
+      ansible.builtin.command: pkill -u agent -f '^qemu-system-x86_64'
+      changed_when: true
+
+    - name: Take the tool that reads the state away
+      ansible.builtin.command: mv /usr/local/lib/agentic/agentic /usr/local/lib/agentic/agentic.away
+      changed_when: true
+
+    - name: Ask the reboot what it would do when the state cannot be read
+      ansible.builtin.command: /usr/local/sbin/agentic-reboot --dry-run
+      register: verify_reboot_unknown
+      changed_when: false
+
+    - name: Put the tool back
+      ansible.builtin.command: mv /usr/local/lib/agentic/agentic.away /usr/local/lib/agentic/agentic
+      changed_when: true
+
+    - name: Forget the update
+      ansible.builtin.file:
+        path: /run/reboot-required
+        state: absent
+
+    - name: The reboot happens only once nothing works, and a state it cannot read counts as working
+      ansible.builtin.assert:
+        that:
+          - "'would reboot now' in verify_reboot_idle.stdout"
+          - "'session working' in verify_reboot_session.stdout"
+          - "'waits for the next night (1 of 7)' in verify_reboot_busy.stdout"
+          - "'virtual machine' in verify_reboot_busy.stdout"
+          - "'waits for the next night' in verify_reboot_unknown.stdout"
+        quiet: true
+
+    - name: Refuse settings it cannot work with
+      ansible.builtin.include_tasks: refusal.yml
+      loop:
+        - agentic_user: root
+        # The admin's own account, which the role would take groups and keys from.
+        - agentic_user: alice
+        - agentic_permission_mode: bypassPermissions
+        - agentic_repos: [{name: app, url: /a}, {name: app, url: /b}]
+        - agentic_repos: [{name: ../app, url: /a}]
+        - agentic_repos: [{name: app, url: /a, push: always}]
+        - agentic_secrets: {not-a-name: x}
+      loop_control:
+        loop_var: verify_bad
+
+    # The user swaps a folder the role writes into for a link to one of root's.
+    - name: Link the user's git folder to root's /usr/local/bin
+      ansible.builtin.command: sudo -u agent sh -c 'rm -rf ~/.config/git && ln -s /usr/local/bin ~/.config/git'
+      changed_when: true
+
+    # As the user, the role cannot write into root's folder, so this run may fail; it must not write there as root.
+    - name: Apply the role over the link
+      block:
+        - name: Apply the role over the link
+          ansible.builtin.include_role:
+            name: "{{ role }}"
+      rescue:
+        - name: The run stopped at the link
+          ansible.builtin.debug:
+            msg: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: Read whether root's folder was written into
+      ansible.builtin.stat:
+        path: /usr/local/bin/config
+      register: verify_through_link
+
+    - name: The role wrote nothing through the link, since it writes in the home only as the user
+      ansible.builtin.assert:
+        that:
+          - not verify_through_link.stat.exists
+        quiet: true
+
+    - name: Put the folder back
+      ansible.builtin.command: sudo -u agent sh -c 'rm ~/.config/git && mkdir -m 700 ~/.config/git'
+      changed_when: true
+
+    - name: Give sudo
+      ansible.builtin.include_role:
+        name: "{{ role }}"
+      vars:
+        agentic_sudo: true
+
+    - name: Use sudo as the user
+      ansible.builtin.command: sudo -u agent sudo -n true
+      changed_when: false
+
+    - name: Take sudo away
+      ansible.builtin.include_role:
+        name: "{{ role }}"
+
+    - name: Try sudo as the user
+      ansible.builtin.command: sudo -u agent sudo -n true
+      register: verify_no_sudo
+      changed_when: false
+      failed_when: verify_no_sudo.rc == 0

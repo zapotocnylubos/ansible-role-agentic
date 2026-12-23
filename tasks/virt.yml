@@ -1,0 +1,23 @@
+---
+- name: Install QEMU and its tools
+  ansible.builtin.apt:
+    name:
+      - ovmf
+      - qemu-system-x86
+      - qemu-utils
+    state: present
+
+- name: Make sure the kvm group exists
+  ansible.builtin.group:
+    name: kvm
+    system: true
+
+# Virtual machines built from one image share most of their memory, and KSM gives the copies back.
+- name: Turn on kernel samepage merging
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/agentic-ksm.conf
+    mode: "0644"
+    content: |
+      w /sys/kernel/mm/ksm/run - - - - 1
+      w /sys/kernel/mm/ksm/pages_to_scan - - - - 1000
+  notify: Apply tmpfiles

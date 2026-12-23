@@ -1,0 +1,7 @@
+# Written by the agentic role. ~/.gitconfig, if there is one, goes over it.
+[user]
+	name = {{ agentic_git_name }}
+	email = {{ agentic_git_email }}
+# A forge not pinned in ssh_known_hosts2 is trusted the first time it is reached; a changed host key is refused.
+[core]
+	sshCommand = ssh {{ ('-i ' ~ _agentic_account.home ~ '/.ssh/agentic_git -o IdentitiesOnly=yes ') if agentic_git_key | length > 0 else '' }}-o StrictHostKeyChecking=accept-new

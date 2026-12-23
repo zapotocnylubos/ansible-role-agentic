@@ -1,0 +1,10 @@
+---
+# The README's quick start, applied over SSH as an admin, as a server is.
+- name: Converge
+  hosts: hosts_under_test
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: "{{ lookup('ansible.builtin.env', 'MOLECULE_PROJECT_DIRECTORY') }}"

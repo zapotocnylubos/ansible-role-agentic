@@ -1,0 +1,58 @@
+---
+- name: Refuse anything but Debian 13
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == "Debian"
+      - ansible_facts.distribution_major_version == "13"
+    fail_msg: The agentic role is written for Debian 13.
+    quiet: true
+
+- name: Refuse settings it cannot work with
+  ansible.builtin.assert:
+    that:
+      - agentic_name is match('^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$')
+      - agentic_user is match('^[a-z][a-z0-9-]{0,30}$')
+      - agentic_user != 'root'
+      - agentic_repos | map(attribute='name') | reject('match', '^[a-z0-9][a-z0-9._-]{0,62}$') | list | length == 0
+      - agentic_repos | map(attribute='name') | list | unique | length == agentic_repos | length
+      - agentic_env.keys() | list | reject('match', '^[A-Z_][A-Z0-9_]*$') | list | length == 0
+      - agentic_secrets.keys() | list | reject('match', '^[A-Z_][A-Z0-9_]*$') | list | length == 0
+      - agentic_apt | reject('match', '^[a-z0-9][a-z0-9+.-]+$') | list | length == 0
+      - agentic_reboot_at is match('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+      - agentic_repos | map(attribute='url') | select('match', '^[a-z+]+://[^/@]*:[^/@]*@') | list | length == 0
+      - agentic_reboot_defer | int >= 1
+    fail_msg: >-
+      agentic_name is lowercase letters, digits and dashes; agentic_user is a user name other than root; each of
+      agentic_repos has a name of its own of letters, digits, dots, dashes and underscores; agentic_env and
+      agentic_secrets are NAMES in capitals; no repo url carries a password (agentic_git_key is for that); agentic_apt
+      is Debian package names; agentic_reboot_at is HH:MM and agentic_reboot_defer at least 1.
+    quiet: true
+
+- name: Look for the user and the docker group
+  ansible.builtin.getent:
+    database: "{{ item.database }}"
+    key: "{{ item.key }}"
+    fail_key: false
+  loop:
+    - database: passwd
+      key: "{{ agentic_user }}"
+    - database: group
+      key: docker
+  register: _agentic_found
+
+# An account the role did not make, such as an admin's, is refused: the role would take its groups and keys.
+- name: Refuse an account it did not make, and Docker that is not installed
+  vars:
+    _agentic_account_found: "{{ _agentic_found.results[0].ansible_facts.getent_passwd.get(agentic_user) }}"
+  ansible.builtin.assert:
+    that:
+      - _agentic_account_found is none or _agentic_account_found[3] == 'agentic'
+      - not agentic_docker | bool or _agentic_found.results[1].ansible_facts.getent_group.get('docker') is not none
+    fail_msg: >-
+      agentic_user {{ agentic_user }} is an account this role did not make, so it would take its groups and keys:
+      name another; or agentic_docker is set where Docker is not installed.
+    quiet: true
+
+- name: Fill each repo in from its defaults
+  ansible.builtin.set_fact:
+    _agentic_repos: "{{ [{'branch': 'main', 'check': '', 'push': 'branch'}] | product(agentic_repos) | map('combine') | list }}"

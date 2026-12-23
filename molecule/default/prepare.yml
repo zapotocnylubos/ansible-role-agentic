@@ -1,0 +1,134 @@
+---
+- name: Make the test keys
+  hosts: operator
+  gather_facts: false
+  tasks:
+    - name: Generate a key for each
+      delegate_to: localhost
+      ansible.builtin.command: ssh-keygen -q -t ed25519 -N "" -C {{ item }} -f {{ molecule_dir }}/id_{{ item }}
+      args:
+        creates: "{{ molecule_dir }}/id_{{ item }}"
+      loop:
+        # The admin Ansible connects as, the person who logs in as the user that works, and that user's git.
+        - alice
+        - owner
+        - agent
+
+- name: Prepare the operator, and the forge on it
+  hosts: operator
+  gather_facts: false
+  tasks:
+    - name: Install SSH, git and netcat
+      ansible.builtin.apt:
+        name:
+          - git
+          - netcat-openbsd
+          - openssh-client
+          - openssh-server
+        state: present
+
+    - name: Start sshd
+      ansible.builtin.systemd_service:
+        name: ssh.service
+        enabled: true
+        state: started
+
+    - name: Give root the person's key
+      ansible.builtin.copy:
+        src: "{{ molecule_dir }}/id_owner"
+        dest: /root/.ssh/
+        mode: "0600"
+
+    - name: Create the forge's user
+      ansible.builtin.user:
+        name: git
+        shell: /bin/bash
+        password: "*"
+
+    - name: Create the forge's SSH directory
+      ansible.builtin.file:
+        path: /home/git/.ssh
+        state: directory
+        owner: git
+        mode: "0700"
+
+    - name: Let the agent's git key in
+      ansible.builtin.copy:
+        content: "{{ lookup('ansible.builtin.file', molecule_dir ~ '/id_agent.pub') }}\n"
+        dest: /home/git/.ssh/authorized_keys
+        owner: git
+        mode: "0600"
+
+    # Each repo with one commit on main and a bin/setup that says where it ran: app's works and web's fails.
+    - name: Create the repos
+      become: true
+      become_user: git
+      ansible.builtin.shell: |
+        set -e
+        git init -q --bare -b main ~/{{ item.name }}.git
+        seed=$(mktemp -d)
+        git -C "$seed" init -q -b main
+        echo {{ item.name }} > "$seed/README"
+        mkdir "$seed/bin"
+        printf '#!/bin/sh\necho "$PWD" >> "$HOME/setup-ran"\nexit %s\n' {{ item.exit }} > "$seed/bin/setup"
+        chmod +x "$seed/bin/setup"
+        git -C "$seed" add README bin/setup
+        git -C "$seed" -c user.name=seed -c user.email=seed@example.com commit -qm seed
+        git -C "$seed" push -q ~/{{ item.name }}.git main
+        rm -rf "$seed"
+      args:
+        creates: "/home/git/{{ item.name }}.git"
+      loop:
+        - name: app
+          exit: 0
+        - name: web
+          exit: 3
+      loop_control:
+        label: "{{ item.name }}"
+
+- name: Prepare the host as a server with an admin
+  hosts: hosts_under_test
+  gather_facts: false
+  vars:
+    ansible_connection: "{{ helper_connection }}"
+    ansible_host: "{{ container_name }}"
+    ansible_user: root
+  tasks:
+    - name: Install SSH and the tools the tests use
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - procps
+        state: present
+
+    - name: Start sshd
+      ansible.builtin.systemd_service:
+        name: ssh.service
+        enabled: true
+        state: started
+
+    - name: Create the admin
+      ansible.builtin.user:
+        name: alice
+        shell: /bin/bash
+        password: "*"
+
+    - name: Create the admin's SSH directory
+      ansible.builtin.file:
+        path: /home/alice/.ssh
+        state: directory
+        owner: alice
+        mode: "0700"
+
+    - name: Let the admin in
+      ansible.builtin.copy:
+        content: "{{ lookup('ansible.builtin.file', molecule_dir ~ '/id_alice.pub') }}\n"
+        dest: /home/alice/.ssh/authorized_keys
+        owner: alice
+        mode: "0600"
+
+    - name: Give the admin sudo
+      ansible.builtin.copy:
+        content: "alice ALL=(ALL) NOPASSWD:ALL\n"
+        dest: /etc/sudoers.d/alice
+        mode: "0440"

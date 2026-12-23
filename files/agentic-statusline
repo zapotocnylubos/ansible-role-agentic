@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Claude Code status line: the machine, the model and the subscription's usage."""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import agenticlib  # noqa: E402
+
+
+def main():
+    data = json.load(sys.stdin)
+    limits = data.get("rate_limits") or {}
+    who = agenticlib.config()
+    parts = []
+    if who is not None:
+        parts.append(str(who.get("name")))
+    model = (data.get("model") or {}).get("display_name")
+    if model:
+        parts.append(model)
+    for name, label in (("five_hour", "5h"), ("seven_day", "7d")):
+        used = (limits.get(name) or {}).get("used_percentage")
+        if used is not None:
+            parts.append("%s %d%%" % (label, int(used)))
+    print(" · ".join(parts))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:  # noqa: BLE001
+        pass
+    sys.exit(0)

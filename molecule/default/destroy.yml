@@ -1,0 +1,16 @@
+---
+- name: Destroy
+  hosts: operator
+  gather_facts: false
+  tasks:
+    - name: Remove the containers
+      delegate_to: localhost
+      ansible.builtin.command: "{{ container_cli }} rm --force --volumes agentic-test-devbox agentic-test-operator"
+      changed_when: true
+      failed_when: false
+
+    - name: Remove the network
+      delegate_to: localhost
+      ansible.builtin.command: "{{ container_cli }} network rm {{ molecule_network }}"
+      changed_when: true
+      failed_when: false

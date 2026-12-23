@@ -1,0 +1,25 @@
+{%- set hook = '/usr/local/lib/agentic/agentic-hook' -%}
+{
+  "hooks": {
+{% for event in _agentic_hook_events %}
+    "{{ event }}": [{"hooks": [{"type": "command", "command": "{{ hook }}"}]}],
+{% endfor %}
+    "Notification": [
+{% for kind in _agentic_hook_notifications %}
+      {"matcher": "{{ kind }}", "hooks": [{"type": "command", "command": "{{ hook }} {{ kind }}"}]}{{ "," if not loop.last else "" }}
+{% endfor %}
+    ]
+  },
+  "allowManagedMcpServersOnly": true,
+  "allowedMcpServers": [],
+  "remoteControlAtStartup": false,
+  "autoUpdatesChannel": "stable",
+  "env": {"DISABLE_AUTOUPDATER": "1"},
+  "statusLine": {"type": "command", "command": "/usr/local/lib/agentic/agentic-statusline"},
+  "permissions": {
+    "defaultMode": {{ agentic_permission_mode | to_json }},
+    "disableBypassPermissionsMode": "disable",
+    "denyInsteadOfPrompting": true
+  },
+  "sandbox": {"enabled": false}
+}

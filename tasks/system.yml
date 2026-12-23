@@ -1,0 +1,135 @@
+---
+# acl lets Ansible become the user from an admin's login, which writes the user's own files below.
+- name: Install what the role and its tools need
+  ansible.builtin.apt:
+    name:
+      - acl
+      - ca-certificates
+      - curl
+      # The user's service manager, which runs its tmux, talks to systemctl --user over it.
+      - dbus-user-session
+      - git
+      - jq
+      # Node from 25 on is linked against it.
+      - libatomic1
+      - python3
+      - tmux
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install the packages the repos need
+  ansible.builtin.apt:
+    name: "{{ agentic_apt }}"
+    state: present
+  when: agentic_apt | length > 0
+
+# Many worktrees, each watched by a build tool, run past the default limits.
+- name: Raise the inotify limits
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/50-agentic.conf
+    mode: "0644"
+    content: |
+      fs.inotify.max_user_watches = 1048576
+      fs.inotify.max_user_instances = 1024
+  notify: Apply sysctl
+
+- name: Create the directories the settings below go in
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - /etc/agentic
+    - /etc/apt/keyrings
+    - /etc/needrestart/conf.d
+    - /etc/systemd/system/ssh.service.d
+    - /usr/local/lib/agentic
+    - /var/lib/agentic
+  register: _agentic_dirs
+
+# Every user's ssh, git's included, knows the forges' real host keys before its first connection.
+- name: Pin the forges' host keys for every user
+  ansible.builtin.copy:
+    src: known_hosts
+    dest: /etc/ssh/ssh_known_hosts2
+    mode: "0644"
+
+# When memory runs out, the kernel kills something else first: losing SSH makes the machine unreachable.
+- name: Keep the OOM killer off SSH
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/ssh.service.d/50-agentic.conf
+    mode: "0644"
+    content: |
+      [Service]
+      OOMScoreAdjust=-900
+  notify: Reload systemd
+
+# needrestart restarts services after an update on its own; the user's manager runs its tmux, and restarting it
+# would end every session in it.
+- name: Keep needrestart off the user's service manager
+  ansible.builtin.copy:
+    dest: /etc/needrestart/conf.d/agentic.conf
+    mode: "0644"
+    content: |
+      $nrconf{override_rc}{qr(^user@\d+\.service)} = 0;
+
+- name: Install the tools
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/lib/agentic/{{ item }}"
+    mode: "0755"
+  loop:
+    - agentic
+    - agentic-hook
+    - agentic-statusline
+    - agenticlib.py
+
+- name: Put agentic on the path
+  ansible.builtin.file:
+    src: /usr/local/lib/agentic/agentic
+    dest: /usr/local/bin/agentic
+    state: link
+    # In check mode on a new machine, the tool it links to is not there yet.
+    force: true
+
+- name: Install mise
+  ansible.builtin.get_url:
+    url: >-
+      https://github.com/jdx/mise/releases/download/{{ _agentic_mise_version }}/mise-{{ _agentic_mise_version
+      }}-linux-{{ _agentic_mise_arch[ansible_facts.architecture] }}
+    dest: "/usr/local/lib/agentic/mise-{{ _agentic_mise_version }}"
+    checksum: "sha256:https://github.com/jdx/mise/releases/download/{{ _agentic_mise_version }}/SHASUMS256.txt"
+    mode: "0755"
+    timeout: 60
+  register: _agentic_download
+  retries: 3
+  delay: 5
+  until: _agentic_download is succeeded
+  # In check mode on a new machine, the directory it goes in is not there yet.
+  when: not (ansible_check_mode and _agentic_dirs is changed)
+
+- name: Put mise on the path
+  ansible.builtin.file:
+    src: "/usr/local/lib/agentic/mise-{{ _agentic_mise_version }}"
+    dest: /usr/local/bin/mise
+    state: link
+    force: true
+
+- name: Create mise's configuration directory
+  ansible.builtin.file:
+    path: /etc/mise
+    state: directory
+    mode: "0755"
+
+# Without these, mise reads only its own files, not the .nvmrc and packageManager a repo's CI already reads. Only the
+# repos it works on are trusted without asking.
+- name: Have mise read the version files repos already have
+  ansible.builtin.copy:
+    dest: /etc/mise/config.toml
+    mode: "0644"
+    content: |
+      [settings]
+      idiomatic_version_file_enable_tools = ["node", "pnpm", "python"]
+      trusted_config_paths = ["/home/{{ agentic_user }}/work"]
+      yes = true

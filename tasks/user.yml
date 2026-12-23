@@ -1,0 +1,76 @@
+---
+- name: Create the user
+  ansible.builtin.user:
+    name: "{{ agentic_user }}"
+    comment: agentic
+    shell: /bin/bash
+    create_home: true
+    groups: "{{ (['kvm'] if agentic_kvm | bool else []) + (['docker'] if agentic_docker | bool else []) }}"
+    append: false
+  register: _agentic_account
+
+- name: Give it sudo
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/agentic
+    mode: "0440"
+    content: "{{ agentic_user }} ALL=(ALL:ALL) NOPASSWD: ALL\n"
+    validate: visudo -cf %s
+  when: agentic_sudo | bool
+
+- name: Take sudo away
+  ansible.builtin.file:
+    path: /etc/sudoers.d/agentic
+    state: absent
+  when: not agentic_sudo | bool
+
+# What the tools and every session read: who this machine is and what it works on. Nothing secret.
+- name: Record what this machine works on
+  ansible.builtin.copy:
+    dest: /etc/agentic/agentic.json
+    mode: "0644"
+    content: "{{ _agentic_identity | to_nice_json }}\n"
+  vars:
+    _agentic_identity:
+      name: "{{ agentic_name }}"
+      user: "{{ agentic_user }}"
+      repos: "{{ _agentic_repos }}"
+      permission_mode: "{{ agentic_permission_mode }}"
+      remote_control: "{{ agentic_remote_control | bool }}"
+      kvm: "{{ agentic_kvm | bool }}"
+      docker: "{{ agentic_docker | bool }}"
+      sudo: "{{ agentic_sudo | bool }}"
+
+- name: Give a login shell its toolchains, secrets and mode
+  ansible.builtin.copy:
+    dest: /etc/profile.d/agentic.sh
+    mode: "0644"
+    content: |
+      # Only the user that works; other users' shells stay as they are.
+      if [ "$(id -un)" = {{ agentic_user | quote }} ]; then
+        case ":$PATH:" in
+          *":$HOME/.local/share/mise/shims:"*) ;;
+          *) export PATH="$HOME/.local/share/mise/shims:$PATH" ;;
+        esac
+        if [ -r "$HOME/.agentic/secrets.env" ]; then
+          set -a
+          . "$HOME/.agentic/secrets.env"
+          set +a
+        fi
+        # A session started by hand starts in the machine's mode even where a repo's own settings name another.
+        claude() {
+          case "${1:-}" in
+            agents|auth|config|doctor|install|mcp|plugin|plugins|remote-control|setup-token|update|upgrade)
+              command claude "$@"
+              return
+              ;;
+          esac
+          case " $* " in
+            *" --permission-mode"*|*" --dangerously"*) ;;
+            *)
+              agentic_mode=$(jq -r '.permission_mode // empty' /etc/agentic/agentic.json 2>/dev/null)
+              [ -z "$agentic_mode" ] || set -- --permission-mode "$agentic_mode" "$@"
+              ;;
+          esac
+          command claude "$@"
+        }
+      fi

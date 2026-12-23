@@ -1,0 +1,108 @@
+---
+argument_specs:
+  main:
+    short_description: A Debian machine where Claude Code works unattended, reached by SSH and Remote Control.
+    description:
+      - Claude Code with managed settings for unattended work, one user with its tmux, git identity and secrets, a
+        Remote Control server per repo kept up every minute, each repo's toolchain through mise, and a reboot at
+        night once nothing works.
+    options:
+      agentic_name:
+        type: str
+        description: The machine's name in the Claude app and the status line.
+      agentic_user:
+        type: str
+        default: agent
+        description: The Linux user Claude Code works as.
+      agentic_authorized_keys:
+        type: list
+        elements: str
+        default: []
+        description: Public SSH keys that may log in as that user.
+      agentic_repos:
+        type: list
+        elements: dict
+        default: []
+        description: The repos it works on.
+        options:
+          name:
+            type: str
+            required: true
+            description: Its folder, ~/work/<name>, and its name in the Claude app.
+          url:
+            type: str
+            required: true
+            description: Where it is cloned from.
+          branch:
+            type: str
+            default: main
+            description: The branch sessions start from.
+          check:
+            type: str
+            default: ""
+            description: The command that says the work is good.
+          push:
+            type: str
+            default: branch
+            choices: [branch, direct, none]
+            description: Who pushes, at each milestone.
+      agentic_permission_mode:
+        type: str
+        default: auto
+        choices: [auto, default, acceptEdits, plan, dontAsk]
+        description: The mode sessions start in.
+      agentic_remote_control:
+        type: bool
+        default: true
+        description: A Remote Control server per repo.
+      agentic_sudo:
+        type: bool
+        default: false
+        description: Root on the machine.
+      agentic_docker:
+        type: bool
+        default: false
+        description: The docker group, which needs Docker installed.
+      agentic_kvm:
+        type: bool
+        default: false
+        description: QEMU and /dev/kvm.
+      agentic_apt:
+        type: list
+        elements: str
+        default: []
+        description: Debian packages the repos need.
+      agentic_env:
+        type: dict
+        default: {}
+        description: Plain environment of its sessions and shells, by NAME.
+      agentic_secrets:
+        type: dict
+        default: {}
+        description: Secret environment of its sessions and shells, by NAME.
+      agentic_git_name:
+        type: str
+        description: Who its commits are by.
+      agentic_git_email:
+        type: str
+        description: Their email.
+      agentic_git_key:
+        type: str
+        default: ""
+        description: A private SSH key for git; empty makes one on the machine.
+      agentic_claude_version:
+        type: str
+        default: ""
+        description: An exact claude-code version; empty follows the stable channel.
+      agentic_reboot_auto:
+        type: bool
+        default: true
+        description: Reboot at night for an update once nothing works.
+      agentic_reboot_at:
+        type: str
+        default: "03:30"
+        description: When, as HH:MM.
+      agentic_reboot_defer:
+        type: int
+        default: 7
+        description: Nights it waits for work to end before it reboots even so.

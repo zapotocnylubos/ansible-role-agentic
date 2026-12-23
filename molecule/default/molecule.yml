@@ -1,0 +1,38 @@
+---
+# A Debian 13 host booted with systemd in a container, reached by Ansible over real SSH as an admin who becomes root
+# and the user that works, as a server is. Beside it an "operator" container, which Ansible and the person connect
+# from, and which is also the forge the repos are cloned from. Locally, CONTAINER_CLI=podman and
+# HELPER_CONNECTION=containers.podman.podman run the same scenario on Podman.
+ansible:
+  cfg:
+    defaults:
+      interpreter_python: /usr/bin/python3
+      host_key_checking: false
+    ssh_connection:
+      pipelining: true
+  executor:
+    backend: ansible-playbook
+    args:
+      ansible_playbook:
+        - --diff
+        - --inventory=${MOLECULE_SCENARIO_DIRECTORY}/inventory.yml
+  playbooks:
+    create: create.yml
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+    destroy: destroy.yml
+
+scenario:
+  name: default
+  test_sequence:
+    - destroy
+    - create
+    - prepare
+    # Check mode on a fresh host, before anything is installed.
+    - check
+    - converge
+    - idempotence
+    - check
+    - verify
+    - destroy

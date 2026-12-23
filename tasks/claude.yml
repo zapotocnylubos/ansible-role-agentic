@@ -1,0 +1,73 @@
+---
+- name: Add Claude Code's signing key
+  ansible.builtin.get_url:
+    url: https://downloads.claude.ai/keys/claude-code.asc
+    dest: /etc/apt/keyrings/claude-code.asc
+    mode: "0644"
+
+- name: Add Claude Code's repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/claude-code.list
+    mode: "0644"
+    content: |
+      deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main
+  register: _agentic_claude_repo
+
+# Each apply takes the stable channel's newest, or exactly agentic_claude_version; between applies, unattended
+# upgrades do, from the origin below.
+- name: Install Claude Code
+  ansible.builtin.apt:
+    name: "claude-code{{ '=' ~ agentic_claude_version if agentic_claude_version | length > 0 else '' }}"
+    state: "{{ 'present' if agentic_claude_version | length > 0 else 'latest' }}"
+    allow_downgrade: true
+    update_cache: true
+    cache_valid_time: "{{ 0 if _agentic_claude_repo is changed else 3600 }}"
+  # In check mode on a new machine, apt does not know the repository yet.
+  when: not (ansible_check_mode and _agentic_claude_repo is changed)
+
+# Lists in apt's configuration add up across files, so this adds to the origins already allowed. Origin and codename
+# as Anthropic's Release file names them.
+- name: Keep Claude Code current between applies
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/53agentic-claude-code
+    mode: "0644"
+    content: |
+      Unattended-Upgrade::Origins-Pattern {
+        "origin=Anthropic,codename=stable";
+      };
+  when: agentic_claude_version | length == 0
+
+- name: Leave Claude Code where it is pinned
+  ansible.builtin.file:
+    path: /etc/apt/apt.conf.d/53agentic-claude-code
+    state: absent
+  when: agentic_claude_version | length > 0
+
+- name: Create the managed settings directory
+  ansible.builtin.file:
+    path: /etc/claude-code/managed-settings.d
+    state: directory
+    mode: "0755"
+
+# Claude Code refuses to start on a managed file that is not valid JSON.
+- name: Give every session the machine's hooks and mode
+  ansible.builtin.template:
+    src: managed-settings.json.j2
+    dest: /etc/claude-code/managed-settings.d/50-agentic.json
+    mode: "0644"
+    validate: python3 -m json.tool %s
+
+# Claude Code gives this file to every session, and it cannot be excluded.
+- name: Give every session the process's CLAUDE.md
+  ansible.builtin.copy:
+    src: "{{ role_path }}/process/CLAUDE.md"
+    dest: /etc/claude-code/CLAUDE.md
+    mode: "0644"
+
+# Under the machine's own 50-agentic.json, so its hooks are never replaced; lists are joined.
+- name: Make the process's settings managed
+  ansible.builtin.copy:
+    src: "{{ role_path }}/process/settings.json"
+    dest: /etc/claude-code/managed-settings.d/40-process.json
+    mode: "0644"
+    validate: python3 -m json.tool %s

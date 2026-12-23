@@ -1,0 +1,5 @@
+---
+# The role itself needs no collection. Molecule reaches its helper containers with this one.
+collections:
+  - name: community.docker
+    version: 5.4.2

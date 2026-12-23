@@ -1,0 +1,18 @@
+---
+galaxy_info:
+  namespace: zapotocnylubos
+  role_name: agentic
+  author: Luboš Zápotočný
+  description: A Debian machine where Claude Code works unattended on your repos, reached by SSH and Remote Control.
+  license: MIT
+  min_ansible_version: "2.17"
+  platforms:
+    - name: Debian
+      versions:
+        - trixie
+  galaxy_tags:
+    - claude
+    - ai
+    - agents
+    - development
+dependencies: []

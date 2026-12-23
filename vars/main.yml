@@ -1,0 +1,26 @@
+---
+# Checked against the SHASUMS256.txt of its release.
+_agentic_mise_version: v2026.11.14
+_agentic_mise_arch:
+  x86_64: x64
+  aarch64: arm64
+_agentic_hook_events:
+  - SessionStart
+  - SessionEnd
+  - UserPromptSubmit
+  - Stop
+  - StopFailure
+_agentic_hook_notifications:
+  - idle_prompt
+  - permission_prompt
+  - agent_needs_input
+# The folders of the user's home the role writes into, as the user, parents first.
+_agentic_home_dirs:
+  - .agentic
+  - .agentic/sessions
+  - .agentic/setup
+  - .config
+  - .config/git
+  - .config/systemd
+  - .config/systemd/user
+  - .ssh

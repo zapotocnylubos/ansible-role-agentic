@@ -1,0 +1,48 @@
+---
+- name: Install agentic-reboot
+  ansible.builtin.copy:
+    src: agentic-reboot
+    dest: /usr/local/sbin/agentic-reboot
+    mode: "0755"
+
+- name: Say how many nights it may wait
+  ansible.builtin.copy:
+    dest: /etc/agentic/reboot.json
+    mode: "0644"
+    content: "{{ {'defer': agentic_reboot_defer | int} | to_nice_json }}\n"
+
+- name: Install its units
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: agentic-reboot.service
+      content: |
+        [Unit]
+        Description=Reboot for an update once nothing works
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/agentic-reboot
+    - name: agentic-reboot.timer
+      content: |
+        [Unit]
+        Description=Reboot for updates at night
+
+        [Timer]
+        OnCalendar=*-*-* {{ agentic_reboot_at }}:00
+
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+  register: _agentic_reboot_units
+
+- name: Reboot at night, or not, as the settings say
+  ansible.builtin.systemd_service:
+    name: agentic-reboot.timer
+    enabled: "{{ agentic_reboot_auto | bool }}"
+    state: "{{ 'started' if agentic_reboot_auto | bool else 'stopped' }}"
+    daemon_reload: "{{ _agentic_reboot_units is changed }}"
+  when: not (ansible_check_mode and _agentic_reboot_units is changed)

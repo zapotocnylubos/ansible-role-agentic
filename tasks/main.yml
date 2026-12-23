@@ -1,0 +1,26 @@
+---
+- name: Check the settings
+  ansible.builtin.import_tasks: assert.yml
+  tags:
+    - always
+
+- name: The system
+  ansible.builtin.import_tasks: system.yml
+
+- name: QEMU and KVM
+  ansible.builtin.import_tasks: virt.yml
+  when: agentic_kvm | bool
+
+- name: Claude Code and the process
+  ansible.builtin.import_tasks: claude.yml
+
+- name: The user that works
+  ansible.builtin.import_tasks: user.yml
+
+# In check mode on a new machine the user does not exist yet, so nothing can be written as it.
+- name: Its home and its services
+  ansible.builtin.import_tasks: home.yml
+  when: not (ansible_check_mode and _agentic_account is changed)
+
+- name: The reboot at night
+  ansible.builtin.import_tasks: reboot.yml

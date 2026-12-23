@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the Remote Control servers of {{ agentic_user }} up, and their checkouts current
+Requires=agentic-tmux.service
+After=agentic-tmux.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/agentic ensure
+# A first clone of a large repo, a first setup, or a day's pruning of Docker takes longer than systemd's default.
+TimeoutStartSec=1h

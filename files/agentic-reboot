@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Reboots the machine when an update needs it and nothing works: no session working, Remote Control's or a
+# terminal's, and no virtual machine. While something works it waits for the next night, at most `defer` nights
+# (/etc/agentic/reboot.json), and then reboots even so. A state that cannot be read counts as working.
+#   agentic-reboot [--dry-run]
+set -uo pipefail
+dry=${1:-}
+deferred=/var/lib/agentic/reboot-deferred
+if [ ! -e /run/reboot-required ]; then
+  echo "agentic-reboot: no update needs a reboot"
+  rm -f "$deferred"
+  exit 0
+fi
+defer=$(jq -r '.defer // 7' /etc/agentic/reboot.json 2>/dev/null || echo 7)
+user=$(jq -r .user /etc/agentic/agentic.json)
+said=$(runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" /usr/local/bin/agentic busy 2>&1)
+code=$?
+nights=$(cat "$deferred" 2>/dev/null || echo 0)
+if [ "$code" -ne 3 ]; then
+  who=$(echo "${said:-its state could not be read (exit $code)}" | tr '\n' ' ')
+  if [ "$nights" -lt "$defer" ]; then
+    echo "agentic-reboot: waits for the next night ($((nights + 1)) of $defer), as $who"
+    [ "$dry" = --dry-run ] || echo $((nights + 1)) > "$deferred"
+    exit 0
+  fi
+  echo "agentic-reboot: has waited $nights nights for an update; reboots although $who"
+fi
+if [ "$dry" = --dry-run ]; then
+  echo "agentic-reboot: would reboot now"
+  exit 0
+fi
+rm -f "$deferred"
+echo "agentic-reboot: rebooting for $(tr '\n' ' ' < /run/reboot-required.pkgs 2>/dev/null)"
+systemctl reboot
