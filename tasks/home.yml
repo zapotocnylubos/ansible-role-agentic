@@ -26,6 +26,7 @@
         mode: "0700"
       loop: "{{ _agentic_home_dirs }}"
 
+    # Ansible refuses to copy empty content, so a list with nothing in it leaves a comment, here and below.
     - name: Let the owner's keys log in as it
       ansible.builtin.copy:
         dest: "{{ _agentic_account.home }}/.ssh/authorized_keys"
@@ -33,6 +34,8 @@
         content: |
           {% for key in agentic_authorized_keys %}
           {{ key | trim }}
+          {% else %}
+          # None: nobody logs in as this user.
           {% endfor %}
 
     - name: Give its git the key from the settings
@@ -69,6 +72,8 @@
         content: |
           {% for name, value in agentic_env | combine(agentic_secrets) | dictsort %}
           {{ name }}={{ value | string | quote }}
+          {% else %}
+          # None are set.
           {% endfor %}
         dest: "{{ _agentic_account.home }}/.agentic/secrets.env"
         mode: "0600"

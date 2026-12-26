@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1 (2026-12-26)
+
+- A machine with no `agentic_env` and no `agentic_secrets`, or with no `agentic_authorized_keys`, is set up: the role
+  stopped at the empty file. On upgrade nothing changes on a machine that is set up.
+
 ## 1.0.0 (2026-12-23)
 
 - A Debian 13 machine where Claude Code works unattended: managed settings that start every session in one mode and

@@ -304,11 +304,21 @@
       ansible.builtin.command: sudo -u agent sh -c 'rm ~/.config/git && mkdir -m 700 ~/.config/git'
       changed_when: true
 
-    - name: Give sudo
+    # With the role's defaults for what goes in the user's files, which are then empty but for a comment.
+    - name: Give sudo, with no keys, environment or secrets
       ansible.builtin.include_role:
         name: "{{ role }}"
       vars:
         agentic_sudo: true
+        agentic_authorized_keys: []
+        agentic_env: {}
+        agentic_secrets: {}
+
+    - name: Log in to a shell with no environment of its own
+      ansible.builtin.command: sudo -u agent -i printenv TEST_TOKEN
+      register: verify_no_env
+      changed_when: false
+      failed_when: verify_no_env.rc != 1 or verify_no_env.stderr | length > 0
 
     - name: Use sudo as the user
       ansible.builtin.command: sudo -u agent sudo -n true

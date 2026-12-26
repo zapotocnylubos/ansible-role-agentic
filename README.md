@@ -49,7 +49,7 @@ The role leaves out SSH hardening, the firewall, security updates, Docker and th
 roles:
   - name: zapotocnylubos.agentic
     src: git+https://github.com/zapotocnylubos/ansible-role-agentic.git
-    version: v1.0.0
+    version: v1.0.1
 ```
 
 The role needs no collection.
@@ -210,7 +210,7 @@ from. Check mode runs on the fresh host and on the converged one. The tests cove
   machine runs and when the state cannot be read;
 - settings it refuses, the admin's own account among them;
 - a folder of the user's swapped for a link to root's, and nothing written through it;
-- sudo given, then taken away.
+- sudo given, with no keys, environment or secrets set, then taken away.
 
 The container has no Claude login, so no server connects; a real machine shows that.
 
