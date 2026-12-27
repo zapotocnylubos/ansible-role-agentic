@@ -1,5 +1,10 @@
 ---
-# The role itself needs no collection. Molecule reaches its helper containers with this one.
+# The role itself needs no collection. Molecule reaches its helper containers with community.docker.
 collections:
-  - name: community.docker
+  # From GitHub, with the one it depends on: an outage of Ansible Galaxy would stop every test and release.
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 1.1.5
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
     version: 5.4.2
