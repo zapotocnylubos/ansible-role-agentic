@@ -24,7 +24,7 @@ spare box, that you manage like any other server.
 - **Checkouts that stay current.** Each one follows its branch while no session works in it. Its toolchain comes
   from its own files (`.nvmrc`, `packageManager`, `.python-version`, `mise.toml`) through
   [mise](https://mise.jdx.dev), and its `bin/setup` runs after each new commit.
-- **One user that works**, `agent`, with tmux, a git identity and key, an environment with secrets from your vault,
+- **One user that works**, `agent`, with tmux, a git identity, a key per repo, an environment with secrets from your vault,
   and optionally sudo, Docker and KVM. Everything in its home is written as that user, never as root.
 - **Updates and a reboot that waits.** Claude Code comes from Anthropic's apt repository; each run and unattended
   upgrades keep it on the stable channel, or it stays at the version you pin. When an update needs a reboot, the
@@ -53,7 +53,7 @@ The role leaves out SSH hardening, the firewall, security updates, Docker and th
 roles:
   - name: zapotocnylubos.agentic
     src: git+https://github.com/zapotocnylubos/ansible-role-agentic.git
-    version: v1.1.0
+    version: v1.2.0
 ```
 
 The role needs no collection.
@@ -79,9 +79,8 @@ agentic_repos:
     - zapotocnylubos.agentic
 ```
 
-The run prints the machine's public key. Add it to the forge, with write access where sessions push: to one repo as
-its deploy key, or, since GitHub takes a deploy key for one repo only, for several to an account of the machine's own
-that reaches them all. Then log Claude in:
+The run prints a public key for each repo, ending in `<machine>/<repo>`. Add each to its repo as a deploy key, with
+write access where sessions push. Then log Claude in:
 
 ```sh
 ssh agent@devbox
@@ -110,7 +109,7 @@ Within a minute each repo shows up in the Claude app as `devbox/<repo>`; if one 
 | `agentic_secrets`         | `{}`                          | The same, for secrets; never logged, readable only by the user.       |
 | `agentic_git_name`        | `<name> (agentic)`            | Who its commits are by.                                               |
 | `agentic_git_email`       | `<user>@<name>.invalid`       | Their email.                                                          |
-| `agentic_git_key`         | `""`                          | A private SSH key for git. Empty: the machine makes its own once.     |
+| `agentic_git_key`         | `""`                          | A private SSH key for git. Empty: the machine makes one per repo.     |
 | `agentic_claude_version`  | `""`                          | An exact claude-code version. Empty: the stable channel, kept current. |
 | `agentic_reboot_auto`     | `true`                        | Reboot at night for an update, once nothing works.                    |
 | `agentic_reboot_at`       | `"03:30"`                     | When, as `HH:MM`.                                                     |
@@ -128,7 +127,7 @@ rebase, `none` never pushes, and the checkout's push URL refuses.
 | Work in the terminal                 | `ssh agent@<machine>`, `tmux attach -t main`; each server is a window `rc-<repo>` |
 | Find out why a repo is not in the app | `agentic doctor`: the login and when it ends, each repo, KVM, Docker, sudo, the disk |
 | Log Claude in again                  | `claude auth login`                                                       |
-| See the machine's public key again   | `agentic key`                                                             |
+| See each repo's public key again     | `agentic key`                                                             |
 | See what works right now             | `agentic busy`: exits 0 and says what while something works, 3 when nothing does |
 | Set up a checkout or worktree        | `agentic setup` in it: the toolchain through mise, then its `bin/setup`   |
 | Change anything                      | The variables, then run the role again                                    |
@@ -181,12 +180,15 @@ A virtual machine the user runs (any `qemu-system-*` process) holds the nightly 
 - **No sandbox.** Claude Code's Bash sandbox is off, since inside it `/dev/kvm`, the Docker socket and sudo do not
   work. The machine is the boundary.
 - **The internet is open** to the machine: Anthropic, your forge and the package registries are needed. Whatever runs
-  there, a repo's hooks and dependencies too, can read the secrets, the git key and the Claude login.
+  there, a repo's hooks and dependencies too, can read the secrets, every repo's git key and the Claude login.
 - **A session that left something running** or scheduled, such as a build or a `/loop`, counts as working for a day after
   its last turn. Then its server may be restarted, which ends what it left.
 - **The push rule is what sessions are told**, and only `none` is held to on the machine. Protect the branch on the
   forge to be sure.
 - **A process that runs out of memory** is killed alone; its server and the other sessions go on.
+- **A repo's own key is used in its checkout only.** A private submodule or dependency that is not in `agentic_repos`
+  needs `agentic_git_key`, a key that reaches them all. Without Remote Control nothing is cloned for you:
+  `git -c core.sshCommand='ssh -i ~/.ssh/agentic_repos/shop.key' clone <url> ~/work/shop`.
 - **Repo hooks run**; no MCP server does, a repo's or yours.
 - **The managed settings and the process bind every user** of the machine, an admin's own `claude` included. Only the
   user that works gets the shell setup: mise's tools, the secrets and the mode.
@@ -195,7 +197,7 @@ A virtual machine the user runs (any `qemu-system-*` process) holds the nightly 
 - **Claude Code is not pinned by default.** It changes often, and a session wants the current one; Anthropic's stable
   channel is the pin. Set `agentic_claude_version` to hold one.
 - **A repo removed from `agentic_repos`** loses its server at the next minute, once no session works in it; its
-  checkout stays.
+  checkout and its key stay. Remove its deploy key on the forge.
 
 ## Development
 
@@ -215,6 +217,8 @@ from. Check mode runs on the fresh host and on the converged one. The tests cove
 - one server per repo, named `<machine>/<repo>` and serving every session, each in a checkout cloned with the
   git key and set up by its `bin/setup`, a failing setup recorded, and Remote Control's first questions answered;
 - a push refused from a repo set to `none`;
+- without a key in the settings, a key per repo, a repo cloned and pushed to with its own, and one that knows only the
+  machine's earlier key still reached;
 - the secrets in a login shell, readable only by the user and nowhere else;
 - what a session is told at its start, and what `agentic doctor` finds broken;
 - a process out of memory not ending its server;

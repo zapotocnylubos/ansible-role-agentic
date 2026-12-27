@@ -89,7 +89,7 @@ argument_specs:
       agentic_git_key:
         type: str
         default: ""
-        description: A private SSH key for git; empty makes one on the machine.
+        description: A private SSH key for git; empty makes one per repo on the machine.
       agentic_claude_version:
         type: str
         default: ""

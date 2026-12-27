@@ -381,3 +381,72 @@
       register: verify_no_sudo
       changed_when: false
       failed_when: verify_no_sudo.rc == 0
+
+    # A machine set up before each repo had a key of its own, whose one key is web.app's deploy key.
+    - name: Make the key an earlier release made
+      ansible.builtin.command: sudo -u agent ssh-keygen -q -t ed25519 -N '' -C earlier -f /home/agent/.ssh/id_ed25519
+      args:
+        creates: /home/agent/.ssh/id_ed25519
+
+    - name: Take the key in the settings away
+      ansible.builtin.include_role:
+        name: "{{ role }}"
+      vars:
+        agentic_git_key: ""
+
+    - name: Read each repo's key
+      ansible.builtin.command: "{{ as_agent }} agentic key"
+      register: verify_keys
+      changed_when: false
+      failed_when: verify_keys.stdout_lines | map('split') | map('last') | list != ['agent@devbox/app', 'agent@devbox/web.app']
+
+    - name: Read the earlier key
+      ansible.builtin.command: cat /home/agent/.ssh/id_ed25519.pub
+      register: verify_earlier
+      changed_when: false
+
+    # As GitHub does, the forge takes each key for one repo only.
+    - name: Give the forge app's own key and web.app's earlier one, as deploy keys
+      delegate_to: operator
+      become: false
+      ansible.builtin.copy:
+        dest: /home/git/.ssh/authorized_keys
+        owner: git
+        mode: "0600"
+        content: |
+          {% for repo, key in [('app', verify_keys.stdout_lines[0]), ('web.app', verify_earlier.stdout)] %}
+          command="case \"$SSH_ORIGINAL_COMMAND\" in *\"'{{ repo }}.git'\") exec git-shell -c \"$SSH_ORIGINAL_COMMAND\";; esac; exit 1" {{ key }}
+          {% endfor %}
+
+    - name: Remove app's checkout
+      ansible.builtin.file:
+        path: /home/agent/work/app
+        state: absent
+
+    - name: Bring up the servers and their checkouts with those keys
+      ansible.builtin.command: "{{ as_agent }} agentic ensure"
+      changed_when: true
+
+    - name: Push from app, and reach web.app
+      ansible.builtin.command: "{{ as_agent }} git -C /home/agent/work/{{ item }}"
+      loop:
+        - app push origin main:refs/heads/from-devbox
+        - web.app ls-remote --exit-code origin refs/heads/main
+      changed_when: false
+
+    - name: Go back to the key in the settings
+      ansible.builtin.include_role:
+        name: "{{ role }}"
+
+    - name: Bring up the servers and their checkouts with it
+      ansible.builtin.command: "{{ as_agent }} agentic ensure"
+      changed_when: true
+
+    - name: The checkouts no longer name a key of their own
+      ansible.builtin.command: "{{ as_agent }} git -C /home/agent/work/{{ item }} config --local core.sshCommand"
+      loop:
+        - app
+        - web.app
+      register: verify_key_unset
+      changed_when: false
+      failed_when: verify_key_unset.rc != 1

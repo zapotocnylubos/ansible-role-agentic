@@ -57,13 +57,17 @@
         state: absent
       when: agentic_git_key | length == 0
 
-    # Without a key in the settings, the user makes its own once, for the owner to add to the forge;
-    # `agentic key` prints it. Rebuilding the machine makes a new one.
-    - name: Make its own key, when the settings give none
+    # Without a key in the settings, the user makes one per repo, once, since GitHub takes a deploy key for one repo
+    # only; `agentic key` prints them. Rebuilding the machine makes new ones.
+    - name: Make a key for each repo, when the settings give none
       ansible.builtin.command: >-
-        ssh-keygen -q -t ed25519 -N '' -C '{{ agentic_user }}@{{ agentic_name }}' -f {{ _agentic_account.home }}/.ssh/id_ed25519
+        ssh-keygen -q -t ed25519 -N '' -C '{{ agentic_user }}@{{ agentic_name }}/{{ item.name }}'
+        -f {{ _agentic_account.home }}/.ssh/agentic_repos/{{ item.name }}.key
       args:
-        creates: "{{ _agentic_account.home }}/.ssh/id_ed25519"
+        creates: "{{ _agentic_account.home }}/.ssh/agentic_repos/{{ item.name }}.key"
+      loop: "{{ _agentic_repos }}"
+      loop_control:
+        label: "{{ item.name }}"
       when: agentic_git_key | length == 0
 
     - name: Set who its commits are by
@@ -121,19 +125,22 @@
         - agentic-tmux.service
         - agentic-ensure.timer
 
-- name: Read the public half of the key its git uses
-  ansible.builtin.command: "ssh-keygen -y -f {{ _agentic_account.home }}/.ssh/{{ 'agentic_git' if agentic_git_key | length > 0 else 'id_ed25519' }}"
+- name: Read the public keys its git uses
+  ansible.builtin.command: agentic key
   become: true
   become_user: "{{ agentic_user }}"
-  register: _agentic_public_key
+  register: _agentic_public_keys
   changed_when: false
   check_mode: false
   failed_when: false
 
-- name: Say which key to add to the forge
+- name: Say which key to add to which repo
   ansible.builtin.debug:
-    msg: >-
-      {{ agentic_name }}: add this key to the forge, as the repo's deploy key, or for several repos on GitHub to an
-      account that reaches them all ({{ _agentic_repos | map(attribute='name') | join(', ') }}):
-      {{ _agentic_public_key.stdout | default('') }}
-  when: _agentic_repos | length > 0
+    msg: "{{ [_agentic_what] + _agentic_public_keys.stdout_lines }}"
+  vars:
+    _agentic_what: >-
+      {{ 'The key from the settings, which the forge must let reach every repo:' if agentic_git_key | length > 0
+      else 'Add each key to its repo as a deploy key; a repo that already works needs nothing:' }}
+  when:
+    - _agentic_repos | length > 0
+    - _agentic_public_keys.stdout_lines | default([]) | length > 0

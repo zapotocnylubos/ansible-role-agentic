@@ -7,7 +7,7 @@
   agentic tidy           remove Remote Control's worktrees untouched for a week with nothing unpushed
   agentic busy           exits 0, saying what, while a session or a virtual machine works; 3 when nothing does
   agentic doctor         what works here and what does not: KVM, Docker, sudo, the login, each repo, the disk
-  agentic key            the public SSH key git uses here, for the forge
+  agentic key            the public SSH key git uses for each repo, for the forge
 """
 
 import argparse
@@ -93,6 +93,38 @@ def answer_first_questions(paths):
         os.chmod(config, 0o600)
 
 
+def ssh_command(repo):
+    """The ssh git reaches the repo with: the repo's own key, then the one key earlier releases made for the machine,
+    which a repo may still have as its deploy key. None where the settings give the key, which git's own settings name."""
+    keys = os.path.join(HOME, ".ssh")
+    if os.path.exists(os.path.join(keys, "agentic_git")):
+        return None
+    found = [key for key in (os.path.join(keys, "agentic_repos", repo["name"] + ".key"), os.path.join(keys, "id_ed25519")) if os.path.exists(key)]
+    if not found:
+        return None
+    named = [argument for key in found for argument in ("-i", key)]
+    return shlex.join(["ssh", *named, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new"])
+
+
+def with_key(repo):
+    """git's options that reach the repo with its key, outside its checkout."""
+    ssh = ssh_command(repo)
+    return ["-c", "core.sshCommand=" + ssh] if ssh else []
+
+
+def use_key(repo, path):
+    """Has git in the checkout, and in the worktrees cut from it, reach the repo with its key, unless the user gave the
+    checkout an ssh command of its own."""
+    ssh = ssh_command(repo)
+    now = subprocess.run(["git", "config", "--local", "core.sshCommand"], cwd=path, capture_output=True, text=True).stdout.strip()
+    if now and "/.ssh/agentic_repos/" not in now:
+        return
+    if ssh and now != ssh:
+        subprocess.run(["git", "config", "--local", "core.sshCommand", ssh], cwd=path, capture_output=True)
+    elif now and not ssh:
+        subprocess.run(["git", "config", "--local", "--unset", "core.sshCommand"], cwd=path, capture_output=True)
+
+
 def keep_current(repo, path):
     """Brings the checkout a Remote Control server serves up to its remote branch, every few minutes, when it is on
     that branch with nothing changed, and has sessions' worktrees start from that branch, not the forge's default one.
@@ -143,10 +175,11 @@ def remote_control(who):
         path = os.path.join(WORK, repo["name"])
         if not os.path.isdir(os.path.join(path, ".git")):
             os.makedirs(WORK, exist_ok=True)
-            done = subprocess.run(["git", "clone", "--quiet", "--branch", repo["branch"], repo["url"], path], capture_output=True, text=True)
+            done = subprocess.run(["git", *with_key(repo), "clone", "--quiet", "--branch", repo["branch"], repo["url"], path], capture_output=True, text=True)
             if done.returncode != 0:
                 print("agentic: cannot clone %s: %s" % (repo["name"], done.stderr.strip()), file=sys.stderr)
                 continue
+            use_key(repo, path)
         # Started plainly, it brings back every session it served; with --continue it would serve only one.
         server = shlex.join(["claude", "remote-control", "--name", "%s/%s" % (who.get("name"), repo["name"]),
                              "--spawn", "worktree", "--permission-mode", who.get("permission_mode") or "default"])
@@ -220,6 +253,10 @@ def reclaim(who, force=False):
 
 def command_ensure(who, _):
     tmux_up()
+    for repo in who.get("repos") or []:
+        path = os.path.join(WORK, repo["name"])
+        if os.path.isdir(os.path.join(path, ".git")):
+            use_key(repo, path)
     remote_control(who)
     reclaim(who)
 
@@ -247,10 +284,11 @@ def broken(who):
     for repo in who.get("repos") or []:
         name = repo["name"]
         path = os.path.join(WORK, name)
-        reached = subprocess.run(["git", "ls-remote", "--exit-code", repo["url"], "refs/heads/" + repo["branch"]],
+        reached = subprocess.run(["git", *with_key(repo), "ls-remote", "--exit-code", repo["url"], "refs/heads/" + repo["branch"]],
                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
         if reached.returncode != 0:
-            yield "%s: %s cannot be read from %s: %s" % (name, repo["branch"], repo["url"], reached.stderr.strip() or "no such branch")
+            hint = "; if the forge does not have its key yet, add the one `agentic key` prints for it" if with_key(repo) else ""
+            yield "%s: %s cannot be read from %s: %s%s" % (name, repo["branch"], repo["url"], reached.stderr.strip() or "no such branch", hint)
         if who.get("remote_control") and login.returncode == 0 and path not in serving:
             yield "%s: its server is not up; window rc-%s of `tmux attach -t main` says why, or `journalctl --user -u agentic-ensure`" % (name, name)
         on = subprocess.run(["git", "-C", path, "branch", "--show-current"], capture_output=True, text=True)
@@ -274,16 +312,20 @@ def command_doctor(who, _):
     return 1 if problems else 0
 
 
-def command_key(_, __):
-    for name in ("agentic_git", "id_ed25519"):
-        path = os.path.join(HOME, ".ssh", name)
-        if os.path.exists(path):
-            done = subprocess.run(["ssh-keygen", "-y", "-f", path], capture_output=True, text=True)
-            if done.returncode == 0:
-                print(done.stdout.strip())
-                return 0
-    print("agentic key: no key in ~/.ssh", file=sys.stderr)
-    return 1
+def command_key(who, _):
+    """Prints the public keys: the one the settings give, or each repo's, saying in its comment whose it is."""
+    keys = os.path.join(HOME, ".ssh")
+    given = os.path.join(keys, "agentic_git")
+    paths = [given] if os.path.exists(given) else [os.path.join(keys, "agentic_repos", repo["name"] + ".key") for repo in who.get("repos") or []]
+    found = False
+    for path in paths:
+        done = subprocess.run(["ssh-keygen", "-y", "-f", path], capture_output=True, text=True)
+        if done.returncode == 0:
+            print(done.stdout.strip())
+            found = True
+    if not found:
+        print("agentic key: no key in ~/.ssh", file=sys.stderr)
+    return 0 if found else 1
 
 
 def command_setup(_, arguments):

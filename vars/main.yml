@@ -13,3 +13,4 @@ _agentic_home_dirs:
   - .config/systemd
   - .config/systemd/user
   - .ssh
+  - .ssh/agentic_repos

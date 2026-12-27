@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 (2026-12-27)
+
+To do before the upgrade, only if you gave a repo a key of its own through a `Host` alias in `~/.ssh/config`: use the
+forge's real host in its `url` and add the repo's new key, since the machine's keys are now offered before the alias's.
+
+- Without `agentic_git_key`, each repo gets a key of its own, so a machine works on several GitHub repos, which take a
+  deploy key for one repo only. The run and `agentic key` print them, each ending in `<machine>/<repo>`. On upgrade a
+  repo that has the machine's earlier key goes on working with it; add its new key only to replace that one. A new
+  machine no longer makes `~/.ssh/id_ed25519`, so private submodules and dependencies need `agentic_git_key`.
+
 ## 1.1.0 (2026-12-27)
 
 To do before the upgrade: a repo url with a user or token before its host, `https://<token>@...`, is now refused, since
