@@ -1,64 +1,34 @@
 #!/usr/bin/env python3
-"""Claude Code hook: keeps each session's state in ~/.agentic/sessions, for `agentic busy`, the reboot that waits
-for it and the restart of a Remote Control server, and tells every session at its start where it runs.
-"""
+"""Claude Code hook: tells every session at its start where it runs, and marks one that ended its turn while something
+it left running or scheduled will wake it, which Claude Code lists as idle when Remote Control serves it."""
 
+import contextlib
 import json
 import os
 import pwd
 import sys
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import agenticlib  # noqa: E402
 
-# Only "working" is ever asked for; every other word means it is not.
-AFTER_EVENT = {
-    "SessionStart": "idle",
-    "UserPromptSubmit": "working",
-    # A Stop hook, a repo's own or /goal's, can send the session on without a prompt.
-    "PostToolBatch": "working",
-    "Stop": "idle",
-    "StopFailure": "idle",
-    "SessionEnd": "stopped",
-}
-
 
 def main():
     who = agenticlib.config()
-    # An admin's session on the machine is not the work, and keeps no state.
+    # An admin's session on the machine is not the work.
     if who is None or who.get("user") != pwd.getpwuid(os.getuid()).pw_name:
         return
     data = json.load(sys.stdin)
-    event = data.get("hook_event_name") or "Unknown"
-    session = data.get("session_id")
-    # A subagent's events say nothing about the state of the session that runs it.
-    if not session or data.get("agent_id"):
-        return
-    path = os.path.join(agenticlib.SESSIONS, session + ".json")
-    known = agenticlib.read_json(path, {})
-    state = AFTER_EVENT.get(event, known.get("state"))
-    waits = event == "Stop" and bool(data.get("background_tasks") or data.get("session_crons"))
-    if event == "SessionStart" and data.get("source") == "compact":
-        # Compaction comes in the middle of a turn, too.
-        state = known.get("state")
-    elif waits:
-        # The turn ended, and what it left running or scheduled wakes the session again.
-        state = "working"
-    agenticlib.write_json(
-        path,
-        {
-            "session": session,
-            "state": state,
-            "waits": waits,
-            "cwd": data.get("cwd") or known.get("cwd"),
-            "transcript": data.get("transcript_path") or known.get("transcript"),
-            "seen": round(time.time(), 3),
-        },
-    )
+    event = data.get("hook_event_name")
+    mark = os.path.join(agenticlib.WAITS, os.path.basename(data["session_id"]))
+    if event == "Stop" and (data.get("background_tasks") or data.get("session_crons")):
+        os.makedirs(agenticlib.WAITS, exist_ok=True)
+        with open(mark, "w"):
+            pass
+    elif event == "Stop" or (event == "SessionStart" and data.get("source") != "compact"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(mark)
     if event == "SessionStart":
-        context = agenticlib.where(who)[0]
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": agenticlib.where(who)[0]}}))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,5 @@
 """What the tools share: this machine's settings, the user's state under ~/.agentic, and what works now."""
 
-import glob
 import json
 import os
 import socket
@@ -9,13 +8,12 @@ import time
 
 CONFIG = os.environ.get("AGENTIC_CONFIG", "/etc/agentic/agentic.json")
 ROOT = os.environ.get("AGENTIC_HOME", os.path.join(os.path.expanduser("~"), ".agentic"))
-SESSIONS = os.path.join(ROOT, "sessions")
 SETUPS = os.path.join(ROOT, "setup")
-# A session whose transcript has not changed for this long is not working, whatever its record says: one killed
-# without its hooks, by the OOM killer say, leaves its record at working.
-STALE = 2 * 3600
-# One that waits for what it left running or scheduled writes nothing meanwhile.
-STALE_WAITING = 24 * 3600
+WAITS = os.path.join(ROOT, "waits")
+# A session left with something that never ends, such as a development server, does not hold up the machine for good.
+WAITS_FOR = 24 * 3600
+# What Claude Code calls a session that does nothing, or waits for a person; any other word means it works.
+RESTING = {"idle", "waiting", "blocked", "done", "failed", "stopped"}
 
 
 def config():
@@ -147,31 +145,28 @@ def inside(path, place):
     return bool(path) and (path + "/").startswith(place.rstrip("/") + "/")
 
 
-def fresh(session, now):
-    """Whether a session's transcript changed recently; a record without one counts by when its hooks last ran."""
-    path = session.get("transcript")
+def waits(session):
+    """Whether agentic-hook marked a session, in the last day, as woken again by what it left running or scheduled."""
     try:
-        changed = os.path.getmtime(path) if path else session.get("seen", 0)
+        return time.time() - os.path.getmtime(os.path.join(WAITS, session.get("sessionId") or "-")) < WAITS_FOR
     except OSError:
-        changed = session.get("seen", 0)
-    return now - changed < (STALE_WAITING if session.get("waits") else STALE)
+        return False
 
 
-def working(now=None):
-    """What of the user works now: sessions whose last word was a prompt, whose claude still runs in their folder and
-    whose transcript is fresh, Remote Control's and the terminal's alike, and the virtual machines it runs:
-    [{"what", "cwd"}]."""
-    now = now or time.time()
-    found = []
-    running = processes()
-    # A Remote Control server may host the session it reattaches to, and a session may have moved below its start.
-    places = {cwd for argv, cwd in running if argv and os.path.basename(argv[0]) == "claude"}
-    for path in glob.glob(os.path.join(SESSIONS, "*.json")):
-        session = read_json(path) or {}
-        cwd = session.get("cwd") or ""
-        if session.get("state") == "working" and any(inside(cwd, place) for place in places) and fresh(session, now):
-            found.append({"what": "session %s" % session.get("session"), "cwd": session["cwd"]})
-    for argv, _ in running:
+def working():
+    """What of the user works now: the sessions Claude Code says do, Remote Control's and the terminal's alike, one that
+    waits for what it left running too, and the virtual machines it runs: [{"what", "cwd"}]. Raises when Claude Code does
+    not say."""
+    said = subprocess.run(["claude", "agents", "--json"], capture_output=True, text=True, timeout=30, check=True).stdout
+    sessions = json.loads(said)
+    if not isinstance(sessions, list) or not all(isinstance(session, dict) for session in sessions):
+        raise ValueError("claude agents --json said %s" % said[:200])
+    found = [
+        {"what": "session %s" % (session.get("sessionId") or session.get("id")), "cwd": session.get("cwd")}
+        for session in sessions
+        if {session.get("status"), session.get("state")} - {None} - RESTING or waits(session)
+    ]
+    for argv, _ in processes():
         if argv and os.path.basename(argv[0]).startswith("qemu-system"):
             name = argv[argv.index("-name") + 1] if "-name" in argv[:-1] else os.path.basename(argv[0])
             found.append({"what": "virtual machine %s" % name, "cwd": None})

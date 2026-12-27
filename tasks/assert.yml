@@ -17,6 +17,8 @@
       - agentic_repos | map(attribute='name') | list | unique | length == agentic_repos | length
       - agentic_env.keys() | list | reject('match', '^[A-Z_][A-Z0-9_]*$') | list | length == 0
       - agentic_secrets.keys() | list | reject('match', '^[A-Z_][A-Z0-9_]*$') | list | length == 0
+      # Sessions kept elsewhere would not be seen, and the machine would reboot while they work.
+      - "'CLAUDE_CONFIG_DIR' not in agentic_env | combine(agentic_secrets)"
       - agentic_apt | reject('match', '^[a-z0-9][a-z0-9+.-]+$') | list | length == 0
       - agentic_reboot_at is match('^([01][0-9]|2[0-3]):[0-5][0-9]$')
       - agentic_repos | map(attribute='url') | select('match', '^(https?://[^/]*@|[a-z+]+://[^/@]*:[^/@]*@)') | list | length == 0
@@ -24,7 +26,7 @@
     fail_msg: >-
       agentic_name is lowercase letters, digits and dashes; agentic_user is a user name other than root; each of
       agentic_repos has a name of its own of letters, digits, dots, dashes and underscores; agentic_env and
-      agentic_secrets are NAMES in capitals; no repo url carries a user or password before its host, but for
+      agentic_secrets are NAMES in capitals, CLAUDE_CONFIG_DIR not among them; no repo url carries a user or password before its host, but for
       ssh://user@host (agentic_git_key is for that); agentic_apt is Debian package names; agentic_reboot_at is HH:MM
       and agentic_reboot_defer at least 1.
     quiet: true

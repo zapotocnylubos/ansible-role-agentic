@@ -13,7 +13,8 @@ if [ ! -e /run/reboot-required ]; then
 fi
 defer=$(jq -r '.defer // 7' /etc/agentic/reboot.json 2>/dev/null || echo 7)
 user=$(jq -r .user /etc/agentic/agentic.json)
-said=$(runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" /usr/local/bin/agentic busy 2>&1)
+# Claude Code finds the user's sessions by its home.
+said=$(runuser -u "$user" -- env HOME="$(getent passwd "$user" | cut -d: -f6)" XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" /usr/local/bin/agentic busy 2>&1)
 code=$?
 nights=$(cat "$deferred" 2>/dev/null)
 [[ $nights =~ ^[0-9]+$ ]] || nights=0

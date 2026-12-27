@@ -206,49 +206,67 @@
       register: verify_reboot_idle
       changed_when: false
 
-    # A session working below the checkout it started in, its claude running there, as a Remote Control session's is.
-    - name: Run a claude in the app's checkout
-      ansible.builtin.shell: "cd /home/agent/work/app && {{ as_agent }} bash -c 'exec -a claude sleep 300' >/dev/null 2>&1 &"
+    # The test has no login to run a session with, so Claude Code's own answer is played, and only that.
+    - name: Have Claude Code say that a session works in the app's checkout
+      ansible.builtin.copy:
+        dest: /usr/local/bin/claude
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          [ "$1" = agents ] || exec /usr/bin/claude "$@"
+          # As the real one, it knows only the sessions of the home it is run with.
+          [ "$HOME" = /home/agent ] || { echo '[]'; exit; }
+          echo '[{"kind": "interactive", "status": "'"$(cat /tmp/session-status)"'", "sessionId": "working", "cwd": "/home/agent/work/app/bin"}]'
+
+    - name: Have it work
+      ansible.builtin.copy:
+        content: busy
+        dest: /tmp/session-status
+        mode: "0644"
+
+    - name: Read which window the app's server has
+      ansible.builtin.command: "{{ as_agent }} tmux display-message -p -t main:=rc-app '#{window_id}'"
+      register: verify_window
+      changed_when: false
+
+    # The claude above is another than the server was started from, which asks for a new server.
+    - name: Bring up the servers while the session works
+      ansible.builtin.command: "{{ as_agent }} agentic ensure"
       changed_when: true
 
-    - name: Give the session a transcript
-      ansible.builtin.command: "{{ as_agent }} touch /home/agent/.agentic/transcript.jsonl"
-      changed_when: true
-
-    - name: Have the session take a prompt, in a folder below the checkout
-      ansible.builtin.command:
-        cmd: "{{ as_agent }} /usr/local/lib/agentic/agentic-hook"
-        stdin: >-
-          {"hook_event_name":"UserPromptSubmit","session_id":"working","cwd":"/home/agent/work/app/bin",
-          "transcript_path":"/home/agent/.agentic/transcript.jsonl"}
-      changed_when: true
-
-    - name: Have it compact its context in the middle of the turn, then end the turn with a build still running
-      ansible.builtin.shell:
-        cmd: "{{ as_agent }} /usr/local/lib/agentic/agentic-hook >/dev/null && {{ as_agent }} agentic busy"
-        stdin: "{{ item | to_json }}"
-      loop:
-        - {hook_event_name: SessionStart, source: compact, session_id: working, cwd: /home/agent/work/app/bin}
-        - {hook_event_name: Stop, session_id: working, cwd: /home/agent/work/app/bin, background_tasks: [{id: b1}]}
-      loop_control:
-        label: "{{ item.hook_event_name }}"
-      changed_when: true
+    - name: The server of a working session is left as it is
+      ansible.builtin.command: "{{ as_agent }} tmux display-message -p -t main:=rc-app '#{window_id}'"
+      register: verify_kept
+      changed_when: false
+      failed_when: verify_kept.stdout != verify_window.stdout
 
     - name: Ask the reboot what it would do while the session works
       ansible.builtin.command: /usr/local/sbin/agentic-reboot --dry-run
       register: verify_reboot_session
       changed_when: false
 
-    - name: End the session
-      ansible.builtin.command:
-        cmd: "{{ as_agent }} /usr/local/lib/agentic/agentic-hook"
-        stdin: '{"hook_event_name":"Stop","session_id":"working","cwd":"/home/agent/work/app/bin"}'
-      changed_when: true
+    # Remote Control's sessions are listed as idle while a build they left running goes on.
+    - name: Have it end its turn
+      ansible.builtin.copy:
+        content: idle
+        dest: /tmp/session-status
+        mode: "0644"
 
-    - name: Stop its claude
-      ansible.builtin.command: pkill -u agent -f '^claude 300$'
-      changed_when: true
-      failed_when: false
+    - name: Ask what works once it ended its turn, with a build still running and with none
+      ansible.builtin.shell:
+        cmd: "{{ as_agent }} /usr/local/lib/agentic/agentic-hook; {{ as_agent }} agentic busy"
+        stdin: "{{ {'hook_event_name': 'Stop', 'session_id': 'working', 'background_tasks': item.left} | to_json }}"
+      loop:
+        - {left: [{id: b1}], rc: 0}
+        - {left: [], rc: 3}
+      register: verify_left
+      changed_when: false
+      failed_when: verify_left.rc != item.rc
+
+    - name: Let Claude Code speak for itself again
+      ansible.builtin.file:
+        path: /usr/local/bin/claude
+        state: absent
 
     - name: Run a virtual machine as the user
       ansible.builtin.shell: "{{ as_agent }} bash -c 'exec -a qemu-system-x86_64 sleep 300' >/dev/null 2>&1 &"

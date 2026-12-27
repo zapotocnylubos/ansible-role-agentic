@@ -1,9 +1,7 @@
-{%- set hook = '/usr/local/lib/agentic/agentic-hook' -%}
 {
   "hooks": {
-{% for event in _agentic_hook_events %}
-    "{{ event }}": [{"hooks": [{"type": "command", "command": "{{ hook }}"}]}]{{ "," if not loop.last else "" }}
-{% endfor %}
+    "SessionStart": [{"hooks": [{"type": "command", "command": "/usr/local/lib/agentic/agentic-hook"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "/usr/local/lib/agentic/agentic-hook"}]}]
   },
   "allowManagedMcpServersOnly": true,
   "allowedMcpServers": [],

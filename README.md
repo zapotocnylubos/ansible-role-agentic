@@ -182,6 +182,8 @@ A virtual machine the user runs (any `qemu-system-*` process) holds the nightly 
   work. The machine is the boundary.
 - **The internet is open** to the machine: Anthropic, your forge and the package registries are needed. Whatever runs
   there, a repo's hooks and dependencies too, can read the secrets, the git key and the Claude login.
+- **A session that left something running** or scheduled, such as a build or a `/loop`, counts as working for a day after
+  its last turn. Then its server may be restarted, which ends what it left.
 - **The push rule is what sessions are told**, and only `none` is held to on the machine. Protect the branch on the
   forge to be sure.
 - **A process that runs out of memory** is killed alone; its server and the other sessions go on.
@@ -217,8 +219,8 @@ from. Check mode runs on the fresh host and on the converged one. The tests cove
 - what a session is told at its start, and what `agentic doctor` finds broken;
 - a process out of memory not ending its server;
 - a stopped server started again by the timer;
-- the nightly reboot: done when nothing works, waiting while a session works below its checkout, also
-  after it compacted or left a build running, while a virtual machine runs and when the state cannot be read;
+- the nightly reboot: done when nothing works, waiting while a session works, whose server is left
+  alone too, while a virtual machine runs and when the state cannot be read;
 - settings it refuses: root, the admin's own account, bypassed permissions, a token in a repo's url;
 - a folder of the user's swapped for a link to root's, and nothing written through it;
 - sudo given, with no keys, environment or secrets set, then taken away.

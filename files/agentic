@@ -11,7 +11,6 @@
 """
 
 import argparse
-import contextlib
 import fcntl
 import glob
 import hashlib
@@ -69,7 +68,12 @@ def worked_in(checkout, worktrees=True):
     """Whether a session works in the checkout right now, or, without worktrees, in the checkout itself and not in a
     worktree of its own under it."""
     own = os.path.join(checkout, ".claude", "worktrees")
-    return any(inside(thing["cwd"], checkout) and (worktrees or not inside(thing["cwd"], own)) for thing in agenticlib.working())
+    try:
+        busy = agenticlib.working()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print("agentic: cannot read what works, so takes it that something does: %s" % error, file=sys.stderr)
+        return True
+    return any(inside(thing["cwd"], checkout) and (worktrees or not inside(thing["cwd"], own)) for thing in busy)
 
 
 def answer_first_questions(paths):
@@ -194,18 +198,14 @@ def due(name, every):
 
 def reclaim(who, force=False):
     """Gives back space nothing needs, each hour: Remote Control's worktrees untouched for a week, with nothing changed,
-    unpushed or working in them, and the records of sessions not seen for a week."""
+    unpushed or working in them."""
     if not due("reclaimed", 3600) and not force:
         return
     now = time.time()
-    for path in glob.glob(os.path.join(agenticlib.SESSIONS, "*.json")):
-        with contextlib.suppress(OSError):
-            if now - os.path.getmtime(path) > KEEP_WORKTREES:
-                os.remove(path)
-    busy = [thing["cwd"] for thing in agenticlib.working() if thing.get("cwd")]
+    busy = agenticlib.working()
     for repo in who.get("repos") or []:
         for path in glob.glob(os.path.join(WORK, repo["name"], ".claude", "worktrees", "*")):
-            if not os.path.isdir(path) or any(inside(cwd, path) for cwd in busy):
+            if not os.path.isdir(path) or any(inside(thing["cwd"], path) for thing in busy):
                 continue
             try:
                 touched = max(os.path.getmtime(path), int(git("log", "-1", "--format=%ct", cwd=path) or 0))

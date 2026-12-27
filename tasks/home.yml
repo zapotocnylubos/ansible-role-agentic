@@ -26,6 +26,11 @@
         mode: "0700"
       loop: "{{ _agentic_home_dirs }}"
 
+    - name: Remove the record of sessions earlier releases kept
+      ansible.builtin.file:
+        path: "{{ _agentic_account.home }}/.agentic/sessions"
+        state: absent
+
     # Ansible refuses to copy empty content, so a list with nothing in it leaves a comment, here and below.
     - name: Let the owner's keys log in as it
       ansible.builtin.copy:
