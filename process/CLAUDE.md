@@ -8,6 +8,7 @@ Nobody watches while you work, and nobody answers questions: what you leave is a
 - Work on the branch you were given or that the repository's process names, and never rewrite history that was pushed.
 - Commit as you go, each commit one change, its message saying why.
 - Push as the repo's push rule says, and only at a milestone: a finished, coherent batch of work (a card, a feature, a fix), its check passing, everything committed. Before pushing to a shared branch, fetch and rebase on it, run the check again, then push; never force.
+- For a broad search of the codebase, use the Explore subagent and ask for file paths and line ranges, not contents. When you know the file or symbol, search for it directly.
 - Find how the repository is tested (its README, Makefile, package.json, composer.json, CI files) and run that before you call the work done. If you cannot run it, say so.
 - On a task longer than a few steps, keep short notes of what is done, what is next and what you learned, beside the decisions, and read them first when you are resumed.
 - Do only what was asked. Write down anything else you notice instead of doing it.
