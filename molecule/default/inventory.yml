@@ -23,8 +23,9 @@ all:
             url: "git@{{ operator_ip }}:app.git"
             check: test -f README
             push: direct
-          - name: web
-            url: "git@{{ operator_ip }}:web.git"
+          # A dot in a window's name is the start of a pane's to tmux.
+          - name: web.app
+            url: "git@{{ operator_ip }}:web.app.git"
             push: none
         agentic_git_key: "{{ lookup('ansible.builtin.file', molecule_dir ~ '/id_agent') }}"
         agentic_env:

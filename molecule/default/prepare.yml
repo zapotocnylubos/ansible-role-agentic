@@ -59,7 +59,7 @@
         owner: git
         mode: "0600"
 
-    # Each repo with one commit on main and a bin/setup that says where it ran: app's works and web's fails.
+    # Each repo with one commit on main and a bin/setup that says where it ran: app's works and web.app's fails.
     - name: Create the repos
       become: true
       become_user: git
@@ -81,7 +81,7 @@
       loop:
         - name: app
           exit: 0
-        - name: web
+        - name: web.app
           exit: 3
       loop_control:
         label: "{{ item.name }}"
@@ -94,6 +94,11 @@
     ansible_host: "{{ container_name }}"
     ansible_user: root
   tasks:
+    # The container is privileged, and the inotify limits the role sets are those of the machine running the test.
+    - name: Keep the role's kernel settings off the machine running the test # noqa: command-instead-of-module
+      ansible.builtin.shell: mount --bind /proc/sys /proc/sys && mount -o remount,bind,ro /proc/sys
+      changed_when: true
+
     - name: Install SSH and the tools the tests use
       ansible.builtin.apt:
         name:

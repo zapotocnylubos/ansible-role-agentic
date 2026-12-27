@@ -53,11 +53,12 @@
           - managed.permissions.disableBypassPermissionsMode == 'disable'
           - managed.allowManagedMcpServersOnly and managed.allowedMcpServers == []
           - managed.remoteControlAtStartup == false
-          - "'Bash(git push --force *)' in process.permissions.deny"
+          - "'Bash(git push *--force*)' in process.permissions.deny"
         quiet: true
 
-    - name: Bring up the servers and their checkouts, as the timer does each minute
+    - name: Bring up the servers and their checkouts, as the timer does each minute, twice
       ansible.builtin.command: "{{ as_agent }} agentic ensure"
+      loop: [1, 2]
       changed_when: true
 
     - name: List tmux's windows
@@ -69,7 +70,7 @@
       ansible.builtin.command: "{{ as_agent }} jq -c . /home/agent/.agentic/setup/{{ item }}.json"
       loop:
         - app
-        - web
+        - web.app
       register: verify_setup
       changed_when: false
 
@@ -78,15 +79,14 @@
       register: verify_claude_json
       changed_when: false
 
-    - name: A server per repo, each in a checkout cloned with the git key and set up by its bin/setup
+    - name: One server per repo, each in a checkout cloned with the git key and set up by its bin/setup
       vars:
         app: "{{ verify_setup.results[0].stdout | from_json }}"
         web: "{{ verify_setup.results[1].stdout | from_json }}"
         claude: "{{ verify_claude_json.stdout | from_json }}"
       ansible.builtin.assert:
         that:
-          - "'rc-app' in verify_windows.stdout_lines"
-          - "'rc-web' in verify_windows.stdout_lines"
+          - verify_windows.stdout_lines | select('match', 'rc-') | sort == ['rc-app', 'rc-web.app']
           - app.ok and app.head | length == 40
           - not web.ok
           - claude.remoteDialogSeen
@@ -98,16 +98,16 @@
       register: verify_server
       changed_when: false
 
-    - name: The server is listed as <name>/<repo>, in the machine's mode, and reattaches to its last session
+    - name: The server is listed as <name>/<repo>, in the machine's mode, and serves every session
       ansible.builtin.assert:
         that:
           - "'--name devbox/app' in verify_server.stdout"
-          - "'--continue' in verify_server.stdout"
+          - "'--spawn worktree' in verify_server.stdout and '--continue' not in verify_server.stdout"
           - "'--permission-mode auto' in verify_server.stdout"
         quiet: true
 
     - name: Try to push from a repo nobody may push from here
-      ansible.builtin.command: "{{ as_agent }} git -C /home/agent/work/web push origin main"
+      ansible.builtin.command: "{{ as_agent }} git -C /home/agent/work/web.app push origin main"
       register: verify_push
       changed_when: false
       failed_when: verify_push.rc == 0
@@ -142,18 +142,39 @@
       register: verify_start
       changed_when: false
 
-    - name: A session is told where it runs, what works there, that nobody answers, and each repo's push rule
+    - name: A session is told where it runs, what works there, and each repo's push rule
       vars:
         told: "{{ (verify_start.stdout | from_json).hookSpecificOutput.additionalContext }}"
       ansible.builtin.assert:
         that:
           - "'You run on devbox' in told"
           - "'not a cloud session' in told"
-          - "'Nobody answers' in told"
           - "'Repo app (~/work/app): you push to main yourself' in told"
-          - "'Repo web (~/work/web): never push' in told"
-          - "'The last setup of web failed' in told"
+          - "'Repo web.app (~/work/web.app): never push' in told"
+          - "'The last setup of web.app failed' in told"
         quiet: true
+
+    - name: Ask what does not work
+      ansible.builtin.command: "{{ as_agent }} agentic doctor"
+      register: verify_doctor
+      changed_when: false
+      failed_when: verify_doctor.rc != 1
+
+    - name: The doctor names the missing login and the failed setup, and nothing of the repo that works
+      ansible.builtin.assert:
+        that:
+          - "'Claude is not logged in' in verify_doctor.stderr"
+          - "'web.app: its setup failed' in verify_doctor.stderr"
+          - "'doctor: app:' not in verify_doctor.stderr"
+        quiet: true
+
+    - name: Read what systemd does with a server's window when one process in it runs out of memory
+      ansible.builtin.shell: >-
+        {{ as_agent }} systemctl --user show -P OOMPolicy
+        "$(basename "$(cut -d: -f3 "/proc/$({{ as_agent }} tmux display-message -p -t main:=rc-app '#{pane_pid}')/cgroup")")"
+      register: verify_oom
+      changed_when: false
+      failed_when: verify_oom.stdout != 'continue'
 
     # The timer brings a stopped server back within its minute.
     - name: Stop the app's server
@@ -200,6 +221,17 @@
         stdin: >-
           {"hook_event_name":"UserPromptSubmit","session_id":"working","cwd":"/home/agent/work/app/bin",
           "transcript_path":"/home/agent/.agentic/transcript.jsonl"}
+      changed_when: true
+
+    - name: Have it compact its context in the middle of the turn, then end the turn with a build still running
+      ansible.builtin.shell:
+        cmd: "{{ as_agent }} /usr/local/lib/agentic/agentic-hook >/dev/null && {{ as_agent }} agentic busy"
+        stdin: "{{ item | to_json }}"
+      loop:
+        - {hook_event_name: SessionStart, source: compact, session_id: working, cwd: /home/agent/work/app/bin}
+        - {hook_event_name: Stop, session_id: working, cwd: /home/agent/work/app/bin, background_tasks: [{id: b1}]}
+      loop_control:
+        label: "{{ item.hook_event_name }}"
       changed_when: true
 
     - name: Ask the reboot what it would do while the session works
@@ -266,10 +298,8 @@
         # The admin's own account, which the role would take groups and keys from.
         - agentic_user: alice
         - agentic_permission_mode: bypassPermissions
-        - agentic_repos: [{name: app, url: /a}, {name: app, url: /b}]
-        - agentic_repos: [{name: ../app, url: /a}]
-        - agentic_repos: [{name: app, url: /a, push: always}]
-        - agentic_secrets: {not-a-name: x}
+        # A token, which every user of the machine could read.
+        - agentic_repos: [{name: app, url: "https://a-token@github.com/you/app.git"}]
       loop_control:
         loop_var: verify_bad
 

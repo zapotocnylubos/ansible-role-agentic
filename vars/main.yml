@@ -8,12 +8,9 @@ _agentic_hook_events:
   - SessionStart
   - SessionEnd
   - UserPromptSubmit
+  - PostToolBatch
   - Stop
   - StopFailure
-_agentic_hook_notifications:
-  - idle_prompt
-  - permission_prompt
-  - agent_needs_input
 # The folders of the user's home the role writes into, as the user, parents first.
 _agentic_home_dirs:
   - .agentic

@@ -2,13 +2,8 @@
 {
   "hooks": {
 {% for event in _agentic_hook_events %}
-    "{{ event }}": [{"hooks": [{"type": "command", "command": "{{ hook }}"}]}],
+    "{{ event }}": [{"hooks": [{"type": "command", "command": "{{ hook }}"}]}]{{ "," if not loop.last else "" }}
 {% endfor %}
-    "Notification": [
-{% for kind in _agentic_hook_notifications %}
-      {"matcher": "{{ kind }}", "hooks": [{"type": "command", "command": "{{ hook }} {{ kind }}"}]}{{ "," if not loop.last else "" }}
-{% endfor %}
-    ]
   },
   "allowManagedMcpServersOnly": true,
   "allowedMcpServers": [],

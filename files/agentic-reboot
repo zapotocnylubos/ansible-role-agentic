@@ -15,7 +15,8 @@ defer=$(jq -r '.defer // 7' /etc/agentic/reboot.json 2>/dev/null || echo 7)
 user=$(jq -r .user /etc/agentic/agentic.json)
 said=$(runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$user")" /usr/local/bin/agentic busy 2>&1)
 code=$?
-nights=$(cat "$deferred" 2>/dev/null || echo 0)
+nights=$(cat "$deferred" 2>/dev/null)
+[[ $nights =~ ^[0-9]+$ ]] || nights=0
 if [ "$code" -ne 3 ]; then
   who=$(echo "${said:-its state could not be read (exit $code)}" | tr '\n' ' ')
   if [ "$nights" -lt "$defer" ]; then

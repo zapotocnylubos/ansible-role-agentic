@@ -6,5 +6,5 @@ After=agentic-tmux.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/agentic ensure
-# A first clone of a large repo, a first setup, or a day's pruning of Docker takes longer than systemd's default.
+# A first clone of a large repo, or a first setup, takes longer than systemd's default.
 TimeoutStartSec=1h

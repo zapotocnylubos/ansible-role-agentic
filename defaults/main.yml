@@ -34,7 +34,7 @@ agentic_env: {}
 agentic_secrets: {}
 
 # Who its commits are by, and a private SSH key for git, from a vault. Without a key the user makes its own once, to
-# be added to each repo as a deploy key: the run prints it, and so does `agentic key`.
+# be added to the forge: the run prints it, and so does `agentic key`.
 agentic_git_name: "{{ agentic_name }} (agentic)"
 agentic_git_email: "{{ agentic_user }}@{{ agentic_name }}.invalid"
 agentic_git_key: ""

@@ -42,8 +42,7 @@
   loop:
     - /etc/agentic
     - /etc/apt/keyrings
-    - /etc/needrestart/conf.d
-    - /etc/systemd/system/ssh.service.d
+    - /etc/systemd/user.conf.d
     - /usr/local/lib/agentic
     - /var/lib/agentic
   register: _agentic_dirs
@@ -55,24 +54,25 @@
     dest: /etc/ssh/ssh_known_hosts2
     mode: "0644"
 
-# When memory runs out, the kernel kills something else first: losing SSH makes the machine unreachable.
-- name: Keep the OOM killer off SSH
+# tmux gives each window a scope of its own, and systemd by default stops all of a scope once the kernel kills one
+# process in it for memory: a repo's server and every session it serves, for one session's build.
+- name: End only the process that ran out of memory
   ansible.builtin.copy:
-    dest: /etc/systemd/system/ssh.service.d/50-agentic.conf
+    dest: /etc/systemd/user.conf.d/50-agentic.conf
     mode: "0644"
     content: |
-      [Service]
-      OOMScoreAdjust=-900
-  notify: Reload systemd
+      [Manager]
+      DefaultOOMPolicy=continue
 
-# needrestart restarts services after an update on its own; the user's manager runs its tmux, and restarting it
-# would end every session in it.
-- name: Keep needrestart off the user's service manager
-  ansible.builtin.copy:
-    dest: /etc/needrestart/conf.d/agentic.conf
-    mode: "0644"
-    content: |
-      $nrconf{override_rc}{qr(^user@\d+\.service)} = 0;
+- name: Remove what earlier releases set
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/needrestart/conf.d/agentic.conf
+    - /etc/systemd/system/ssh.service.d/50-agentic.conf
+    - /etc/tmpfiles.d/agentic-ksm.conf
+  notify: Reload systemd
 
 - name: Install the tools
   ansible.builtin.copy:

@@ -52,8 +52,8 @@
         state: absent
       when: agentic_git_key | length == 0
 
-    # Without a key in the settings, the user makes its own once, for the owner to add to each repo as a deploy
-    # key; `agentic key` prints it. Rebuilding the machine makes a new one.
+    # Without a key in the settings, the user makes its own once, for the owner to add to the forge;
+    # `agentic key` prints it. Rebuilding the machine makes a new one.
     - name: Make its own key, when the settings give none
       ansible.builtin.command: >-
         ssh-keygen -q -t ed25519 -N '' -C '{{ agentic_user }}@{{ agentic_name }}' -f {{ _agentic_account.home }}/.ssh/id_ed25519
@@ -125,9 +125,10 @@
   check_mode: false
   failed_when: false
 
-- name: Say what to add to each repo as a deploy key
+- name: Say which key to add to the forge
   ansible.builtin.debug:
     msg: >-
-      {{ agentic_name }}: add this as a deploy key to {{ _agentic_repos | map(attribute='name') | join(', ') }}:
+      {{ agentic_name }}: add this key to the forge, as the repo's deploy key, or for several repos on GitHub to an
+      account that reaches them all ({{ _agentic_repos | map(attribute='name') | join(', ') }}):
       {{ _agentic_public_key.stdout | default('') }}
   when: _agentic_repos | length > 0

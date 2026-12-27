@@ -14,6 +14,8 @@ SETUPS = os.path.join(ROOT, "setup")
 # A session whose transcript has not changed for this long is not working, whatever its record says: one killed
 # without its hooks, by the OOM killer say, leaves its record at working.
 STALE = 2 * 3600
+# One that waits for what it left running or scheduled writes nothing meanwhile.
+STALE_WAITING = 24 * 3600
 
 
 def config():
@@ -96,22 +98,20 @@ def where(who):
             lines.append("%s is given here but does not work right now (%s); say so to the owner, do not work around it." % (name, how))
         else:
             lines.append("%s is not given here." % name)
-    lines.append("Nobody answers questions or permission prompts here: what would wait on a person is refused. Choose, write the decision down, and go on.")
     lines.append("Toolchains come from each repo's own files (.nvmrc, .python-version, packageManager, mise.toml) through mise, and "
-                 "`agentic setup` prepares a checkout with them and the repo's bin/setup; run it first in a worktree you start in.")
+                 "`agentic setup` prepares a checkout with them and the repo's bin/setup; in a new worktree, run it before you build or test.")
     for repo in who.get("repos") or []:
         status = setup_status(repo["name"])
         if status and not status.get("ok"):
-            lines.append("The last setup of %s failed (see %s); fix that before trusting its check." % (repo["name"], status.get("log")))
+            lines.append("The last setup of %s failed (see %s); its check may fail for that reason." % (repo["name"], status.get("log")))
     lines += push_rules(who)
     return "\n".join(lines), missing
 
 
 PUSH = {
-    "direct": "you push to %(branch)s yourself, at each milestone (a finished batch of work, its check passing, all committed): "
-    "fetch, rebase on origin/%(branch)s, run the check again, push; never force",
-    "branch": "at each milestone (a finished batch of work, its check passing, all committed) push the branch you work on, "
-    "never %(branch)s; a person merges it",
+    "direct": "you push to %(branch)s yourself: `git fetch origin && git rebase origin/%(branch)s`, run the check again, "
+    "`git push origin HEAD:%(branch)s`",
+    "branch": "push the branch you work on, never %(branch)s (when you are on it, make a worktree of your own first); a person merges it",
     "none": "never push; a person does",
 }
 
@@ -154,7 +154,7 @@ def fresh(session, now):
         changed = os.path.getmtime(path) if path else session.get("seen", 0)
     except OSError:
         changed = session.get("seen", 0)
-    return now - changed < STALE
+    return now - changed < (STALE_WAITING if session.get("waits") else STALE)
 
 
 def working(now=None):
@@ -179,6 +179,7 @@ def working(now=None):
 
 
 SETUP_SECONDS = 1800
+RETRY_SETUP = 3600
 # mise first, so bin/setup finds the toolchain the repo's version files name.
 SETUP = "mise install && if [ -x bin/setup ]; then bin/setup; fi"
 
@@ -196,6 +197,7 @@ def setup(path, name):
     """Prepares a checkout as its repo says, as a login shell would: the toolchain its version files name, through mise,
     then its own bin/setup. Returns whether that worked; ~/.agentic/setup/<name>.log holds what it said."""
     log = os.path.join(SETUPS, name + ".log")
+    retry_at = time.time() + RETRY_SETUP
     os.makedirs(os.path.dirname(log), exist_ok=True)
     with open(log, "w") as out:
         out.write("$ %s  (in %s)\n" % (SETUP, path))
@@ -205,5 +207,7 @@ def setup(path, name):
         except subprocess.TimeoutExpired:
             out.write("\nran over %d seconds\n" % SETUP_SECONDS)
             ok = False
-    write_json(os.path.join(SETUPS, name + ".json"), {"path": path, "head": head_of(path), "ok": ok, "log": log})
+            # Each try would hold up the servers of every repo for as long.
+            retry_at = None
+    write_json(os.path.join(SETUPS, name + ".json"), {"path": path, "head": head_of(path), "ok": ok, "log": log, "retry_at": retry_at})
     return ok

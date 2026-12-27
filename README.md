@@ -9,13 +9,15 @@ spare box, that you manage like any other server.
 ## What you get
 
 - **A Remote Control server per repo.** Each repo is cloned to `~/work/<repo>` and listed in the Claude app as
-  `<machine>/<repo>`. From there you start a session, each in a worktree of its own, or follow one that runs. A
+  `<machine>/<repo>`. From there you start a session, each in a worktree of its own, or follow one that runs; the one
+  already there works in the checkout itself. A
   timer checks every minute that each server is up, and starts it again if it stopped.
 - **Sessions that never wait on you.** Managed settings start every session in one permission mode (`auto` by
   default, where a classifier blocks what is risky). What would ask a person is refused, and the session picks a
   way, writes the decision down and goes on. Bypassing permissions is off, and no MCP server starts.
 - **A short process every session is given**: commit as you go, run the repo's tests, push only at a milestone and
-  never force (the common forms of a force push are denied), and end with what changed, what was decided and what is unverified. Each repo says who pushes: the
+  never force (the common forms of a force push are denied), and end with what changed, what was decided and what is
+  unfinished. Each repo says who pushes: the
   session to the branch itself, its own branch for you to merge, or nobody.
 - **Each session told where it runs**: the machine, whether KVM, Docker and sudo work there, and each repo's push
   rule, checked live. A session stops guessing that it is in a cloud container when a command fails.
@@ -27,6 +29,7 @@ spare box, that you manage like any other server.
 - **Updates and a reboot that waits.** Claude Code comes from Anthropic's apt repository; each run and unattended
   upgrades keep it on the stable channel, or it stays at the version you pin. When an update needs a reboot, the
   machine reboots at night once no session and no virtual machine works, waiting at most a week.
+- **`agentic doctor`** says why a repo is not in the app or its sessions cannot work, and what to do.
 - Safe to run again; check mode neither fails nor changes anything, on a new machine too.
 
 The role leaves out SSH hardening, the firewall, security updates, Docker and the VPN: those are for roles such as
@@ -37,7 +40,8 @@ The role leaves out SSH hardening, the firewall, security updates, Docker and th
 ## Requirements
 
 - Debian 13, amd64 or arm64; KVM needs amd64.
-- A Claude subscription with Remote Control (Pro, Max, Ultra, Team or Enterprise; not an API key). You log in once per machine.
+- A Claude subscription with Remote Control (Pro, Max, Ultra, Team or Enterprise; not an API key). You log in on the
+  machine, and again when the login ends.
 - The machine can reach Anthropic, your git forge and the package registries your repos use.
 - Unattended upgrades, such as the baseline role sets up, for Claude Code to stay current between runs and for an
   update to ask for a reboot.
@@ -49,7 +53,7 @@ The role leaves out SSH hardening, the firewall, security updates, Docker and th
 roles:
   - name: zapotocnylubos.agentic
     src: git+https://github.com/zapotocnylubos/ansible-role-agentic.git
-    version: v1.0.1
+    version: v1.1.0
 ```
 
 The role needs no collection.
@@ -75,8 +79,9 @@ agentic_repos:
     - zapotocnylubos.agentic
 ```
 
-The run prints the machine's public key. Add it to each repo as a deploy key, with write access where sessions push,
-then log Claude in once:
+The run prints the machine's public key. Add it to the forge, with write access where sessions push: to one repo as
+its deploy key, or, since GitHub takes a deploy key for one repo only, for several to an account of the machine's own
+that reaches them all. Then log Claude in:
 
 ```sh
 ssh agent@devbox
@@ -84,7 +89,8 @@ tmux attach -t main
 claude          # then /login
 ```
 
-Within a minute each repo shows up in the Claude app as `devbox/<repo>`.
+In the same `claude`, turn on *Push when Claude decides* in `/config`, and your phone hears when work is done or stuck.
+Within a minute each repo shows up in the Claude app as `devbox/<repo>`; if one does not, `agentic doctor` says why.
 
 ## Options
 
@@ -120,15 +126,16 @@ rebase, `none` never pushes, and the checkout's push URL refuses.
 | ------------------------------------ | ------------------------------------------------------------------------- |
 | Start or follow a session            | The Claude app, on the repo's `<machine>/<repo>` server                   |
 | Work in the terminal                 | `ssh agent@<machine>`, `tmux attach -t main`; each server is a window `rc-<repo>` |
-| See the deploy key again             | `agentic key`                                                             |
-| See whether KVM, Docker and sudo work | `agentic doctor`                                                         |
+| Find out why a repo is not in the app | `agentic doctor`: the login and when it ends, each repo, KVM, Docker, sudo, the disk |
+| Log Claude in again                  | `claude auth login`                                                       |
+| See the machine's public key again   | `agentic key`                                                             |
 | See what works right now             | `agentic busy`: exits 0 and says what while something works, 3 when nothing does |
 | Set up a checkout or worktree        | `agentic setup` in it: the toolchain through mise, then its `bin/setup`   |
 | Change anything                      | The variables, then run the role again                                    |
 
-A server is started anew when the settings, the secrets or Claude Code change, once none of its sessions works; tmux
-itself is never restarted, so nothing a run does ends a session. Remote Control's worktrees untouched for a week,
-with nothing unpushed, are removed.
+A server is started anew when the settings, the secrets or Claude Code change, once none of its sessions works, and
+brings its sessions back; tmux itself is never restarted. A failed `bin/setup` is tried again each hour. Remote
+Control's worktrees untouched for a week, with nothing unpushed, are removed.
 
 ## Recipes
 
@@ -173,8 +180,11 @@ A virtual machine the user runs (any `qemu-system-*` process) holds the nightly 
   serves only repos you trust each other with.
 - **No sandbox.** Claude Code's Bash sandbox is off, since inside it `/dev/kvm`, the Docker socket and sudo do not
   work. The machine is the boundary.
-- **The internet is open** to the machine: Anthropic, your forge and the package registries are needed.
-- **A session that runs out of memory** is killed before SSH is, so the machine stays reachable.
+- **The internet is open** to the machine: Anthropic, your forge and the package registries are needed. Whatever runs
+  there, a repo's hooks and dependencies too, can read the secrets, the git key and the Claude login.
+- **The push rule is what sessions are told**, and only `none` is held to on the machine. Protect the branch on the
+  forge to be sure.
+- **A process that runs out of memory** is killed alone; its server and the other sessions go on.
 - **Repo hooks run**; no MCP server does, a repo's or yours.
 - **The managed settings and the process bind every user** of the machine, an admin's own `claude` included. Only the
   user that works gets the shell setup: mise's tools, the secrets and the mode.
@@ -200,15 +210,16 @@ from. Check mode runs on the fresh host and on the converged one. The tests cove
 - logging in as the user with the person's key, and finding tmux;
 - Claude Code installed, and the managed settings: the mode, nothing waiting on a person, no bypass, no MCP servers,
   no force push;
-- a server per repo, named `<machine>/<repo>` and reattaching to its last session, each in a checkout cloned with the
+- one server per repo, named `<machine>/<repo>` and serving every session, each in a checkout cloned with the
   git key and set up by its `bin/setup`, a failing setup recorded, and Remote Control's first questions answered;
 - a push refused from a repo set to `none`;
 - the secrets in a login shell, readable only by the user and nowhere else;
-- what a session is told at its start;
+- what a session is told at its start, and what `agentic doctor` finds broken;
+- a process out of memory not ending its server;
 - a stopped server started again by the timer;
-- the nightly reboot: done when nothing works, waiting while a session works below its checkout, while a virtual
-  machine runs and when the state cannot be read;
-- settings it refuses, the admin's own account among them;
+- the nightly reboot: done when nothing works, waiting while a session works below its checkout, also
+  after it compacted or left a build running, while a virtual machine runs and when the state cannot be read;
+- settings it refuses: root, the admin's own account, bypassed permissions, a token in a repo's url;
 - a folder of the user's swapped for a link to root's, and nothing written through it;
 - sudo given, with no keys, environment or secrets set, then taken away.
 

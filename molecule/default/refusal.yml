@@ -9,7 +9,6 @@
         agentic_user: "{{ verify_bad.agentic_user | default('agent') }}"
         agentic_permission_mode: "{{ verify_bad.agentic_permission_mode | default('auto') }}"
         agentic_repos: "{{ verify_bad.agentic_repos | default([]) }}"
-        agentic_secrets: "{{ verify_bad.agentic_secrets | default({}) }}"
 
     - name: The role did not refuse {{ verify_bad | to_json }}
       ansible.builtin.fail:
@@ -18,6 +17,6 @@
     - name: The role refused it, naming the setting
       ansible.builtin.assert:
         that:
-          - ansible_failed_result.msg is search('agentic_|Validation of arguments failed')
+          - ansible_failed_result.msg is search('agentic_')
           - ansible_failed_result.msg is not search('The role took')
         quiet: true
